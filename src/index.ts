@@ -1,0 +1,176 @@
+import { config, validateRequiredEnv } from './config/env.js';
+import { geminiService } from './services/gemini.js';
+import { telegramService } from './services/telegram.js';
+import { calendarService } from './services/calendar.js';
+import { whatsAppService } from './services/whatsapp.js';
+import { taskStore } from './storage/taskStore.js';
+import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
+
+async function main() {
+  console.log('====================================================');
+  console.log('🤖 WA AI ASSISTANT (Executive Deadline & Task Bot)');
+  console.log('====================================================');
+
+  const { valid, missing } = validateRequiredEnv();
+  if (!valid) {
+    console.warn(`\n⚠️  PERINGATAN: Konfigurasi .env belum lengkap!`);
+    console.warn(`Variabel yang belum diisi: ${missing.join(', ')}`);
+    console.warn(`Silakan salin .env.example menjadi .env dan isi API Key Anda.\n`);
+  }
+
+  // Check if simulation argument passed: tsx src/index.ts --simulate
+  const args = process.argv.slice(2);
+  if (args.includes('--simulate')) {
+    await runSimulation();
+    process.exit(0);
+  }
+
+  if (args.includes('--daily-digest')) {
+    console.log('Running daily digest manually...');
+    runDailyReminder();
+    setTimeout(() => process.exit(0), 1000);
+    return;
+  }
+
+  // 1. Initialize Cron Schedulers
+  initDailyReminderJob();
+
+  // 2. Set Up WhatsApp Listener
+  whatsAppService.setMessageHandler(async (data) => {
+    const { messageText, senderName, groupName, timestamp } = data;
+
+    console.log(`\n📩 [WA Ingest] Pesan baru dari [${groupName}] ${senderName}:`);
+    console.log(`   "${messageText.replace(/\n/g, ' ').slice(0, 100)}..."`);
+
+    // Analyze with Gemini AI
+    try {
+      const extracted = await geminiService.analyzeMessage(messageText, {
+        groupName,
+        senderName,
+        timestamp,
+      });
+
+      if (!extracted || !extracted.is_actionable) {
+        // Not an actionable task
+        return;
+      }
+
+      console.log('\n🎯 [AI Detected Actionable Task!]');
+      console.log(`   Tipe: ${extracted.type}`);
+      console.log(`   Judul: ${extracted.title}`);
+      console.log(`   Deadline: ${extracted.deadline || 'Tanpa deadline'}`);
+      console.log(`   Urgensi: ${extracted.urgency}`);
+
+      // Check duplicate
+      const isDup = taskStore.isDuplicate(
+        extracted.summary || extracted.title || '',
+        extracted.deadline || null
+      );
+
+      if (isDup) {
+        console.log('   ⏭️ Tugas serupa sudah pernah dicatat sebelumnya. Menghindari duplikasi.');
+        return;
+      }
+
+      // Save task to storage
+      const newTask = taskStore.addTask({
+        type: extracted.type || 'LAINNYA',
+        title: extracted.title || 'Tugas Baru',
+        summary: extracted.summary || messageText.slice(0, 100),
+        actionRequired: extracted.action_required || 'Periksa pesan terkait',
+        deadlineIso: extracted.deadline || null,
+        locationOrLink: extracted.location_or_link || null,
+        urgency: extracted.urgency || 'MEDIUM',
+        groupName,
+        sender: senderName,
+        messageSnippet: messageText,
+      });
+
+      // Schedule into Google Calendar if deadline exists
+      let calendarLink: string | undefined;
+      if (newTask.deadlineIso) {
+        const calResult = await calendarService.createDeadlineEvent(newTask);
+        if (calResult) {
+          calendarLink = calResult.htmlLink;
+          taskStore.updateTask(newTask.id, { calendarEventId: calResult.eventId });
+        }
+      }
+
+      // Send Alert to Telegram
+      console.log('   🚀 Mengirim notifikasi ke Telegram...');
+      await telegramService.sendTaskAlert(newTask, calendarLink);
+      console.log('   ✅ Berhasil dikirim ke Telegram!\n');
+    } catch (err) {
+      console.error('[Pipeline] Error processing message:', err);
+    }
+  });
+
+  // 3. Start WhatsApp Client
+  console.log('[System] Menghubungkan ke WhatsApp Service...');
+  await whatsAppService.start();
+}
+
+/**
+ * Simulasi pesan untuk testing tanpa perlu scan QR WhatsApp terlebih dahulu
+ */
+async function runSimulation() {
+  console.log('\n🧪 MODE SIMULASI DIMULAI...');
+  console.log('Mensimulasikan chat masuk dari Admin Prodi Teknik di grup kampus:\n');
+
+  const simulatedText = `
+Yth. Seluruh Dosen dan Tim Akreditasi Prodi Teknik Informatika,
+Sehubungan dengan pengunggahan dokumen Akreditasi LAM-INFOKOM, dimohon agar seluruh koordinator kriteria segera mengirimkan data borang standar 4 dan bukti fisik publikasi ilmiah ke folder Google Drive prodi paling lambat hari Jumat, 20 November 2026 pukul 17:00 WIB.
+
+Data ini sangat mendesak (Urgent) karena borang akan di-submit ke sistem pusat minggu depan.
+Terima kasih atas kerja samanya.
+- Admin Jurusan Teknik
+  `;
+
+  console.log('Pesan Contoh:');
+  console.log(simulatedText.trim());
+  console.log('\n🤖 Mengirim ke Gemini AI untuk ekstraksi...');
+
+  const extracted = await geminiService.analyzeMessage(simulatedText, {
+    groupName: 'Grup Dosen & Akreditasi Prodi TI',
+    senderName: 'Pak Budi (Admin Jurusan)',
+    timestamp: new Date(),
+  });
+
+  console.log('\n📊 Hasil Ekstraksi Gemini AI:');
+  console.log(JSON.stringify(extracted, null, 2));
+
+  if (extracted && extracted.is_actionable) {
+    const newTask = taskStore.addTask({
+      type: extracted.type || 'DEADLINE_AKREDITASI',
+      title: extracted.title || 'Pengumpulan Borang Akreditasi',
+      summary: extracted.summary || '',
+      actionRequired: extracted.action_required || '',
+      deadlineIso: extracted.deadline || null,
+      locationOrLink: extracted.location_or_link || null,
+      urgency: extracted.urgency || 'HIGH',
+      groupName: 'Grup Dosen & Akreditasi Prodi TI',
+      sender: 'Pak Budi (Admin Jurusan)',
+      messageSnippet: simulatedText,
+    });
+
+    console.log('\n💾 Menyimpan ke TaskStore: ID =', newTask.id);
+
+    // Try Google Calendar
+    if (newTask.deadlineIso) {
+      console.log('📅 Mencoba sync ke Google Calendar...');
+      const cal = await calendarService.createDeadlineEvent(newTask);
+      if (cal) console.log('   Link Event:', cal.htmlLink);
+    }
+
+    // Try Telegram
+    console.log('📱 Mengirim notifikasi ke Telegram...');
+    const teleSent = await telegramService.sendTaskAlert(newTask);
+    console.log('   Status kirim Telegram:', teleSent ? 'SUKSES' : 'GAGAL / BELUM DIKONFIGURASI');
+  }
+
+  console.log('\n✨ Simulasi selesai!');
+}
+
+main().catch((err) => {
+  console.error('[Fatal Error]', err);
+});

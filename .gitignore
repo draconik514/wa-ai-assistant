@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+auth_info_baileys/
+*.log
+credentials/service-account.json
+data/tasks.json

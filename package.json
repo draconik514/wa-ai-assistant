@@ -1,0 +1,43 @@
+{
+  "name": "wa-ai-assistant",
+  "version": "1.0.0",
+  "description": "WhatsApp AI Assistant for Deadline Extraction, Telegram Alerts, Google Calendar & Daily Reminders",
+  "main": "dist/index.js",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc",
+    "test:sim": "tsx src/index.ts --simulate",
+    "test:digest": "tsx src/index.ts --daily-digest"
+  },
+  "keywords": [
+    "whatsapp",
+    "baileys",
+    "gemini",
+    "telegram",
+    "calendar",
+    "deadline-bot"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@google/genai": "^3.0.0",
+    "@whiskeysockets/baileys": "^7.0.0-rc14",
+    "dotenv": "^18.0.9",
+    "googleapis": "^189.0.0",
+    "node-cron": "^4.6.0",
+    "nodemailer": "^10.4.0",
+    "pino": "^10.4.0",
+    "pino-pretty": "^13.2.0",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/node-cron": "^3.0.11",
+    "@types/nodemailer": "^8.0.2",
+    "@types/qrcode-terminal": "^0.12.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}

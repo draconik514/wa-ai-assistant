@@ -1,0 +1,54 @@
+import dotenv from 'dotenv';
+import path from 'path';
+
+// Load .env file
+dotenv.config();
+
+export const config = {
+  gemini: {
+    apiKey: process.env.GEMINI_API_KEY || '',
+    model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+  },
+  telegram: {
+    botToken: process.env.TELEGRAM_BOT_TOKEN || '',
+    chatId: process.env.TELEGRAM_CHAT_ID || '',
+  },
+  whatsapp: {
+    // Array of group keywords/names to filter, empty array = process all
+    whitelist: (process.env.WA_GROUP_WHITELIST || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  },
+  calendar: {
+    credentialsPath: path.resolve(
+      process.cwd(),
+      process.env.GOOGLE_CREDENTIALS_PATH || './credentials/service-account.json'
+    ),
+    calendarId: process.env.GOOGLE_CALENDAR_ID || 'primary',
+  },
+  email: {
+    host: process.env.SMTP_HOST || 'smtp.gmail.com',
+    port: parseInt(process.env.SMTP_PORT || '587', 10),
+    user: process.env.SMTP_USER || '',
+    pass: process.env.SMTP_PASS || '',
+    recipient: process.env.EMAIL_RECIPIENT || process.env.SMTP_USER || '',
+  },
+  cron: {
+    dailyReminder: process.env.DAILY_REMINDER_CRON || '0 7 * * *',
+  },
+};
+
+const isConfigured = (v: string) => !!v && !v.startsWith('your_') && !v.includes('_here');
+
+export function validateRequiredEnv(): { valid: boolean; missing: string[] } {
+  const missing: string[] = [];
+  if (!isConfigured(config.gemini.apiKey)) missing.push('GEMINI_API_KEY');
+  if (!isConfigured(config.telegram.botToken)) missing.push('TELEGRAM_BOT_TOKEN');
+  if (!isConfigured(config.telegram.chatId)) missing.push('TELEGRAM_CHAT_ID');
+
+  return {
+    valid: missing.length === 0,
+    missing,
+  };
+}
