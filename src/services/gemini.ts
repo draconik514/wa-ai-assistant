@@ -23,14 +23,15 @@ export interface ExtractedTask {
   title?: string;
   summary?: string;
   action_required?: string;
-  deadline?: string | null; // Tanggal & jam jadwal / deadline dalam ISO 8601 (contoh: 2026-11-15T14:00:00+07:00)
-  location_or_link?: string | null; // Link Meet/Zoom, nama ruangan, atau tempat ketemuan
+  deadline?: string | null;
+  location_or_link?: string | null;
   urgency?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   confidence_score?: number;
 }
 
 export class GeminiService {
   private ai: GoogleGenAI | null = null;
+  private roundRobinToggle = false;
 
   constructor() {
     if (config.gemini.apiKey && !config.gemini.apiKey.startsWith('your_')) {
@@ -38,16 +39,105 @@ export class GeminiService {
     }
   }
 
+  private hasGrok(): boolean {
+    const key = config.grok.apiKey;
+    return Boolean(key && !key.startsWith('your_') && !key.includes('_here'));
+  }
+
+  private async callGeminiRaw(prompt: string, expectJson: boolean, temperature: number): Promise<string | null> {
+    if (!this.ai) return null;
+    const response = await this.ai.models.generateContent({
+      model: config.gemini.model,
+      contents: prompt,
+      config: {
+        ...(expectJson ? { responseMimeType: 'application/json' } : {}),
+        temperature,
+      },
+    });
+    return response.text?.trim() || null;
+  }
+
+  private async callGrokRaw(prompt: string, expectJson: boolean, temperature: number): Promise<string | null> {
+    if (!this.hasGrok()) return null;
+
+    const baseUrl = config.grok.baseUrl.replace(/\/+$/, '');
+    const body: Record<string, any> = {
+      model: config.grok.model,
+      temperature,
+      messages: [{ role: 'user', content: prompt }],
+    };
+    if (expectJson) {
+      body.response_format = { type: 'json_object' };
+    }
+
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${config.grok.apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(`Grok/Groq HTTP ${res.status}: ${errText}`);
+    }
+
+    const data = (await res.json()) as any;
+    return data?.choices?.[0]?.message?.content?.trim() || null;
+  }
+
+  /**
+   * Memanggil AI dengan dukungan hybrid Gemini + Grok/Groq (fallback atau round_robin)
+   */
+  private async callAI(prompt: string, expectJson: boolean, temperature = 0.1): Promise<string | null> {
+    const canGemini = Boolean(this.ai);
+    const canGrok = this.hasGrok();
+
+    if (!canGemini && !canGrok) {
+      console.warn('[AI] Tidak ada API Key Gemini maupun Grok yang dikonfigurasi di .env.');
+      return null;
+    }
+
+    let useGrokFirst = false;
+    if (config.grok.mode === 'round_robin' && canGemini && canGrok) {
+      this.roundRobinToggle = !this.roundRobinToggle;
+      useGrokFirst = this.roundRobinToggle;
+    } else if (!canGemini && canGrok) {
+      useGrokFirst = true;
+    }
+
+    const providers = useGrokFirst
+      ? [
+          { name: 'Grok', fn: () => this.callGrokRaw(prompt, expectJson, temperature) },
+          ...(canGemini ? [{ name: 'Gemini', fn: () => this.callGeminiRaw(prompt, expectJson, temperature) }] : []),
+        ]
+      : [
+          { name: 'Gemini', fn: () => this.callGeminiRaw(prompt, expectJson, temperature) },
+          ...(canGrok ? [{ name: 'Grok', fn: () => this.callGrokRaw(prompt, expectJson, temperature) }] : []),
+        ];
+
+    for (const provider of providers) {
+      try {
+        const result = await provider.fn();
+        if (result) return result;
+      } catch (err) {
+        console.warn(`[AI] ${provider.name} gagal/limit, mencoba cadangan jika tersedia...`, err);
+      }
+    }
+
+    return null;
+  }
+
+  private cleanJson(text: string): string {
+    return text.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+  }
+
   public async analyzeMessage(
     messageText: string,
     context: { groupName: string; senderName: string; timestamp: Date }
   ): Promise<ExtractedTask | null> {
-    if (!this.ai) {
-      console.warn('[Gemini] GEMINI_API_KEY belum dikonfigurasi di .env.');
-      return null;
-    }
-
-    // Lewati pesan yang terlalu pendek
     if (messageText.trim().length < 10) {
       return null;
     }
@@ -76,41 +166,23 @@ Tugas Anda:
 2. Obrolan gosip biasa, basa-basi santai, salam ("assalamualaikum", "pagi pak"), stiker, atau info tanpa jadwal/tugas adalah BUKAN actionable (is_actionable = false).
 3. Jika actionable, tentukan:
    - type: Pilih salah satu: "AJAKAN_MEETING" | "AJAKAN_KETEMU" | "JADWAL_MENDADAK" | "DEADLINE_AKREDITASI" | "TUGAS_KULIAH" | "PENGUMPULAN_BERKAS" | "EVENT_ACARA" | "LAINNYA"
-   - title: Judul singkat padat & jelas (maksimal 7 kata), contoh: "Meeting Evaluasi Borang", "Ajakan Ketemu Bahas Skripsi", "Kuliah Pengganti Algoritma"
+   - title: Judul singkat padat & jelas (maksimal 7 kata)
    - summary: Ringkasan padat siapa yang mengajak/mengumumkan, apa agendanya, dan siapa yang dituju
-   - action_required: Tindakan nyata yang harus dilakukan (contoh: "Hadir rapat via Google Meet", "Siapkan data borang standar 4", "Konfirmasi kehadiran ke Pak Dosen")
-   - deadline: Waktu jadwal pertemuan, rapat, atau deadline dalam format ISO 8601 (contoh: 2026-11-12T14:00:00+07:00).
-     Hitung cerdas jika menyebut "besok jam 2 siang", "hari rabu lusa jam 10 pagi", "nanti malam jam 8", "jumat depan". Jika waktu jam tidak disebutkan, gunakan 09:00:00 untuk meeting/ketemu atau 23:59:00 untuk deadline tugas. Jika tidak ada tanggal sama sekali, isi null.
-   - location_or_link: Lokasi pertemuan fisik (contoh: "Ruang Rapat Prodi Lantai 2", "Kafe Kopi Kenangan") atau link platform (contoh: "Google Meet", "Zoom", URL link jika ada). Jika tidak ada, isi null.
-   - urgency: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" (Jadwal mendadak atau deadline hari H/H+1 = CRITICAL/HIGH).
-   - confidence_score: angka 0.0 sampai 1.0 seberapa yakin ini agenda/jadwal valid.
+   - action_required: Tindakan nyata yang harus dilakukan
+   - deadline: Waktu jadwal pertemuan, rapat, atau deadline dalam format ISO 8601 (contoh: 2026-11-12T14:00:00+07:00). Jika tidak ada tanggal sama sekali, isi null.
+   - location_or_link: Lokasi pertemuan fisik atau link platform (contoh: "Google Meet", "Zoom"). Jika tidak ada, isi null.
+   - urgency: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"
+   - confidence_score: angka 0.0 sampai 1.0
 
 Kembalikan HANYA format JSON valid tanpa tanda blok markdown atau penjelasan lain di luar JSON.
 `;
 
     try {
-      const response = await this.ai.models.generateContent({
-        model: config.gemini.model,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      });
-
-      const responseText = response.text?.trim() || '';
+      const responseText = await this.callAI(prompt, true, 0.1);
       if (!responseText) return null;
-
-      const cleanedJson = responseText
-        .replace(/^```json/i, '')
-        .replace(/^```/i, '')
-        .replace(/```$/i, '')
-        .trim();
-
-      const parsed: ExtractedTask = JSON.parse(cleanedJson);
-      return parsed;
+      return JSON.parse(this.cleanJson(responseText)) as ExtractedTask;
     } catch (err) {
-      console.error('[Gemini] Error analyzing message:', err);
+      console.error('[AI] Error parsing analyzeMessage JSON:', err);
       return null;
     }
   }
@@ -119,8 +191,6 @@ Kembalikan HANYA format JSON valid tanpa tanda blok markdown atau penjelasan lai
     messageText: string,
     context: { senderName: string; timestamp: Date }
   ): Promise<VipAnalysis | null> {
-    if (!this.ai) return null;
-
     const prompt = `
 Anda adalah asisten pribadi darurat yang menganalisis pesan WhatsApp dari kontak VIP kesayangan ("${context.senderName}").
 Waktu saat ini: ${context.timestamp.toISOString()}
@@ -147,20 +217,11 @@ Berikan output JSON valid:
 `;
 
     try {
-      const response = await this.ai.models.generateContent({
-        model: config.gemini.model,
-        contents: prompt,
-        config: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      });
-      const text = response.text?.trim() || '';
+      const text = await this.callAI(prompt, true, 0.1);
       if (!text) return null;
-      const cleaned = text.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
-      return JSON.parse(cleaned) as VipAnalysis;
+      return JSON.parse(this.cleanJson(text)) as VipAnalysis;
     } catch (err) {
-      console.error('[Gemini] Error analyzing VIP message:', err);
+      console.error('[AI] Error parsing analyzeVipMessage JSON:', err);
       return null;
     }
   }
@@ -169,7 +230,7 @@ Berikan output JSON valid:
     groupName: string,
     messages: BufferedMessage[]
   ): Promise<string | null> {
-    if (!this.ai || messages.length === 0) return null;
+    if (messages.length === 0) return null;
 
     const transcript = messages
       .map((m) => {
@@ -199,17 +260,7 @@ Buat rangkuman padat, rapi, dan mudah dibaca dalam bahasa Indonesia dengan forma
 Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja agar rapi saat dikirim ke Telegram.
 `;
 
-    try {
-      const response = await this.ai.models.generateContent({
-        model: config.gemini.model,
-        contents: prompt,
-        config: { temperature: 0.2 },
-      });
-      return response.text?.trim() || null;
-    } catch (err) {
-      console.error('[Gemini] Error summarizing group chat:', err);
-      return null;
-    }
+    return this.callAI(prompt, false, 0.2);
   }
 }
 

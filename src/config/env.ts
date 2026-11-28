@@ -9,6 +9,12 @@ export const config = {
     apiKey: process.env.GEMINI_API_KEY || '',
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
   },
+  grok: {
+    apiKey: process.env.GROK_API_KEY || '',
+    baseUrl: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
+    model: process.env.GROK_MODEL || 'grok-3-mini-fast',
+    mode: (process.env.AI_MODE || 'fallback') as 'fallback' | 'round_robin',
+  },
   telegram: {
     botToken: process.env.TELEGRAM_BOT_TOKEN || '',
     chatId: process.env.TELEGRAM_CHAT_ID || '',
