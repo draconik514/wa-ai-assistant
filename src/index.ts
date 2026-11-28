@@ -1,3 +1,6 @@
+import dns from 'node:dns';
+dns.setDefaultResultOrder('ipv4first');
+
 import cron from 'node-cron';
 import { config, validateRequiredEnv } from './config/env.js';
 import { geminiService } from './services/gemini.js';

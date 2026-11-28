@@ -31,23 +31,26 @@ export class TelegramService {
 
     const url = `https://api.telegram.org/bot${this.botToken}/${method}`;
     const payload = JSON.stringify(bodyObj);
+    const curlBin = process.platform === 'win32' ? 'curl.exe' : 'curl';
 
-    if (process.platform === 'win32') {
-      try {
-        const { stdout } = await execFileAsync('curl.exe', [
-          '-s',
-          '-X',
-          'POST',
-          url,
-          '-H',
-          'Content-Type: application/json',
-          '-d',
-          payload,
-        ]);
-        return JSON.parse(stdout) as T;
-      } catch {
-        // Fallback ke fetch jika curl.exe tidak tersedia
-      }
+    // Gunakan curl dengan -4 (IPv4) agar stabil di Windows maupun Linux VPS tanpa ETIMEDOUT IPv6
+    try {
+      const { stdout } = await execFileAsync(curlBin, [
+        '-4',
+        '-s',
+        '--max-time',
+        '15',
+        '-X',
+        'POST',
+        url,
+        '-H',
+        'Content-Type: application/json',
+        '-d',
+        payload,
+      ]);
+      return JSON.parse(stdout) as T;
+    } catch {
+      // Fallback ke native fetch jika curl gagal
     }
 
     try {
@@ -290,7 +293,7 @@ ${this.escapeHtml(summaryText)}
   }
 
   private async handleCommand(text: string, onSummarizeNow: () => Promise<number>) {
-    const [cmdRaw, ...rest] = text.split(' ');
+    const [cmdRaw, ...rest] = text.trim().split(/\s+/);
     const cmd = cmdRaw.toLowerCase().split('@')[0];
     const arg = rest.join(' ').trim();
 
