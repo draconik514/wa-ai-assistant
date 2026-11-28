@@ -24,6 +24,8 @@ export interface TargetConfig {
   senders_in_groups: string[];
   // Selalu false agar bot tidak membaca seluruh WA
   allow_all_personal_chats: boolean;
+  // Daftar VIP yang sedang di-pause sementara (isi ["*"] untuk pause semua VIP)
+  paused_vips?: string[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -38,6 +40,7 @@ export class TargetStore {
     personal_chats: [],
     senders_in_groups: ['*'],
     allow_all_personal_chats: false,
+    paused_vips: [],
   };
 
   constructor() {
@@ -285,6 +288,36 @@ export class TargetStore {
 
     if (removed) this.save();
     return removed;
+  }
+
+  public pauseVip(target: string = '*'): void {
+    const list = this.config.paused_vips || [];
+    const clean = target.trim() || '*';
+    if (!list.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      list.push(clean);
+      this.config.paused_vips = list;
+      this.save();
+    }
+  }
+
+  public resumeVip(target?: string): void {
+    if (!target || target === '*') {
+      this.config.paused_vips = [];
+      this.save();
+      return;
+    }
+    const clean = target.trim().toLowerCase();
+    this.config.paused_vips = (this.config.paused_vips || []).filter(
+      (x) => x.toLowerCase() !== clean && x !== '*'
+    );
+    this.save();
+  }
+
+  public isVipPaused(senderName: string, senderJid: string): boolean {
+    const list = this.config.paused_vips || [];
+    if (list.length === 0) return false;
+    if (list.includes('*')) return true;
+    return Boolean(this.matchesAny(list, senderName, senderJid));
   }
 }
 

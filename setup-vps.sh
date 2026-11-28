@@ -26,9 +26,12 @@ echo "4. Install dependencies & build TypeScript..."
 npm install
 npm run build
 
-echo "5. Menjalankan bot di PM2..."
+echo "5. Menjalankan bot di PM2 & pasang auto-clean log..."
 pm2 delete wa-ai-bot 2>/dev/null || true
 pm2 start dist/index.js --name "wa-ai-bot"
+pm2 install pm2-logrotate 2>/dev/null || true
+pm2 set pm2-logrotate:max_size 10M 2>/dev/null || true
+pm2 set pm2-logrotate:retain 3 2>/dev/null || true
 pm2 save
 
 echo ""

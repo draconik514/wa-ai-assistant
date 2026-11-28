@@ -2,9 +2,11 @@ import { config } from '../config/env.js';
 import { TaskItem, taskStore } from '../storage/taskStore.js';
 import { targetStore } from '../storage/targetStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
+import { quietQueue } from '../storage/quietQueue.js';
 import { geminiService, VipAnalysis } from './gemini.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
+import os from 'os';
 
 const execFileAsync = promisify(execFile);
 
@@ -231,6 +233,43 @@ ${taskListStr}
     return this.sendMessage(msg, 'HTML');
   }
 
+  public async sendVipBatchAlert(
+    senderName: string,
+    summaryObj: { summary: string; action_required: string; deadline: string | null } | null,
+    messageCount: number,
+    rawMessagesText: string,
+    autoReplySent?: string | null
+  ): Promise<boolean> {
+    const deadlineLine = summaryObj?.deadline
+      ? `\n⏰ <b>Deadline:</b> <b>${new Date(summaryObj.deadline).toLocaleString('id-ID', {
+          dateStyle: 'full',
+          timeStyle: 'short',
+        })}</b>`
+      : '';
+
+    const summaryBlock = summaryObj
+      ? `\n🧠 <b>Rangkuman Maksudnya:</b>\n${this.escapeHtml(summaryObj.summary)}\n\n🎯 <b>Saran Tindakan:</b> <i>${this.escapeHtml(
+          summaryObj.action_required
+        )}</i>${deadlineLine}`
+      : '';
+
+    const autoReplyBlock = autoReplySent
+      ? `\n\n🤖 <b>Balasan Otomatis Terkirim ke WA:</b>\n<i>"${this.escapeHtml(autoReplySent)}"</i>`
+      : '';
+
+    const msg = `
+🚨🚨 <b>RANGKUMAN CHAT VIP (${messageCount} Pesan / 5 Menit)</b> 🚨🚨
+❤️ <b>Pengirim:</b> <b>${this.escapeHtml(senderName)}</b>${summaryBlock}
+
+💬 <b>Cuplikan Chat Asli:</b>
+<blockquote>${this.escapeHtml(rawMessagesText.slice(0, 400))}${rawMessagesText.length > 400 ? '...' : ''}</blockquote>${autoReplyBlock}
+
+⚡ <i>Balas manual: <code>/balas ${this.escapeHtml(senderName)} pesanmu</code> | Jeda notif: /pause</i>
+    `.trim();
+
+    return this.sendMessage(msg, 'HTML');
+  }
+
   public async sendMentionAlert(
     groupName: string,
     senderName: string,
@@ -267,12 +306,13 @@ ${this.escapeHtml(summaryText)}
 
   public startCommandListener(
     onSummarizeNow: () => Promise<number>,
-    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>
+    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>,
+    isWaConnected?: () => boolean
   ) {
     if (!this.isConfigured()) return;
 
     this.registerMenuCommands().catch(() => {});
-    console.log('[Telegram] Command listener aktif (/tugas, /selesai, /tanya, /balas, /rangkum, /list, /help)');
+    console.log('[Telegram] Command listener aktif (/status, /tugas, /selesai, /tanya, /balas, /pause, /resume, /rangkum, /list, /help)');
 
     const poll = async () => {
       try {
@@ -290,7 +330,7 @@ ${this.escapeHtml(summaryText)}
             // Keamanan: Hanya respon perintah dari Chat ID pemilik
             if (String(msg.chat?.id) !== String(this.chatId)) continue;
 
-            await this.handleCommand(msg.text.trim(), onSummarizeNow, onReplyWa);
+            await this.handleCommand(msg.text.trim(), onSummarizeNow, onReplyWa, isWaConnected);
           }
         }
       } catch (err) {
@@ -304,6 +344,9 @@ ${this.escapeHtml(summaryText)}
   private async registerMenuCommands() {
     await this.callApi('setMyCommands', {
       commands: [
+        { command: 'status', description: 'Cek kesehatan VPS, RAM, Disk & koneksi WA' },
+        { command: 'pause', description: 'Jeda notif VIP saat lagi chattan (/pause atau /pause Tiwi)' },
+        { command: 'resume', description: 'Nyalakan lagi notif VIP setelah selesai (/resume)' },
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
         { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
         { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
@@ -326,7 +369,8 @@ ${this.escapeHtml(summaryText)}
   private async handleCommand(
     text: string,
     onSummarizeNow: () => Promise<number>,
-    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>
+    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>,
+    isWaConnected?: () => boolean
   ) {
     const [cmdRaw, ...rest] = text.trim().split(/\s+/);
     const cmd = cmdRaw.toLowerCase().split('@')[0];
@@ -360,7 +404,77 @@ Kelola semua grup & kontak langsung dari Telegram:
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
+/pause <i>[Nama]</i> — Jeda notif & bot VIP saat lagi chattan langsung
+/resume <i>[Nama]</i> — Nyalakan lagi notif & bot VIP (/nyala)
+/status — Cek kesehatan VPS (RAM, Disk, Uptime & Status WA)
 /rangkum — Rangkum semua obrolan grup sekarang juga`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/status') {
+      const waOk = isWaConnected ? isWaConnected() : false;
+      const uptimeSec = Math.floor(process.uptime());
+      const jam = Math.floor(uptimeSec / 3600);
+      const menit = Math.floor((uptimeSec % 3600) / 60);
+      const botMemMb = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+      const totalMemGb = (os.totalmem() / 1024 / 1024 / 1024).toFixed(2);
+      const freeMemGb = (os.freemem() / 1024 / 1024 / 1024).toFixed(2);
+
+      let diskInfo = 'N/A';
+      if (process.platform !== 'win32') {
+        try {
+          const { stdout } = await execFileAsync('df', ['-h', '/']);
+          const lines = stdout.trim().split('\n');
+          if (lines[1]) {
+            const cols = lines[1].trim().split(/\s+/);
+            diskInfo = `${cols[2]} terpakai / ${cols[1]} (Sisa ${cols[3]}, ${cols[4]})`;
+          }
+        } catch {
+          diskInfo = 'Gagal membaca disk';
+        }
+      }
+
+      const activeTasks = taskStore.getActivePending().length;
+      const paused = targetStore.getConfig().paused_vips || [];
+      const vipStatus = paused.length > 0 ? `⏸️ Dijeda (${paused.join(', ')})` : '▶️ Aktif 24 Jam';
+      const quietStatus = quietQueue.isQuietHours() ? '🌙 Aktif (Jam Tidur)' : '☀️ Normal';
+
+      await this.sendMessage(
+        `📊 <b>STATUS KESEHATAN BOT & VPS</b>
+
+📱 <b>WhatsApp:</b> ${waOk ? '✅ Terhubung (Mode Offline/Stealth)' : '⏳ Menghubungkan...'}
+⏱️ <b>Uptime Bot:</b> ${jam} jam ${menit} menit
+⚡ <b>RAM Bot:</b> ${botMemMb} MB
+🧠 <b>RAM Server:</b> Sisa ${freeMemGb} GB / ${totalMemGb} GB
+💾 <b>Storage VPS:</b> ${this.escapeHtml(diskInfo)}
+
+🚨 <b>Mode VIP:</b> ${this.escapeHtml(vipStatus)}
+🌙 <b>Jam Tidur:</b> ${quietStatus}
+📝 <b>Tugas Aktif:</b> ${activeTasks} deadline
+🤖 <b>AI Engine:</b> Gemini + Groq (Round-Robin) + Whisper Media`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/pause') {
+      const target = arg || '*';
+      targetStore.pauseVip(target);
+      const label = target === '*' ? 'SEMUA kontak VIP (Tiwi & Bunda)' : target;
+      await this.sendMessage(
+        `⏸️ <b>Notifikasi & Auto-Reply VIP Dijeda</b> untuk: <b>${this.escapeHtml(label)}</b>.\n\nSekarang kamu bebas chattan santai tanpa spam notif Telegram. Ketik /resume (atau /nyala) kalau sudah selesai ya!`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/resume' || cmd === '/nyala') {
+      targetStore.resumeVip(arg || '*');
+      const label = !arg || arg === '*' ? 'SEMUA kontak VIP' : arg;
+      await this.sendMessage(
+        `▶️ <b>Mode VIP Aktif Kembali!</b>\nBot sekarang memantau & merangkum pesan dari <b>${this.escapeHtml(label)}</b> seperti biasa.`,
         'HTML'
       );
       return;
@@ -462,7 +576,7 @@ Kelola semua grup & kontak langsung dari Telegram:
 
 🚨 <b>VIP Darurat Tingkat Dewa:</b>
 ${fmt(cfg.vip_emergency)}
-
+${(cfg.paused_vips || []).length > 0 ? `⏸️ <i>Sedang dijeda: <code>${this.escapeHtml((cfg.paused_vips || []).join(', '))}</code> (ketik /resume untuk nyalakan)</i>\n` : ''}
 📰 <b>Grup Rangkum + Info Penting:</b>
 ${fmt(cfg.summary_groups)}
 

@@ -52,7 +52,8 @@ export const config = {
       .filter(Boolean),
     quietStart: parseInt(process.env.QUIET_HOURS_START || '23', 10),
     quietEnd: parseInt(process.env.QUIET_HOURS_END || '6', 10),
-    vipCooldownMinutes: parseInt(process.env.VIP_COOLDOWN_MINUTES || '30', 10),
+    vipCooldownMinutes: parseInt(process.env.VIP_COOLDOWN_MINUTES || '5', 10),
+    vipBatchMinutes: parseInt(process.env.VIP_BATCH_MINUTES || '5', 10),
   },
 };
 

@@ -432,21 +432,66 @@ Aturan WAJIB:
 6. Buat singkat 1-2 kalimat natural seperti chat WhatsApp biasa.
 `
       : `
-Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar Abi bernama "${senderName}" (Tiwi) saat HP Abi sedang disenyapkan.
+Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi) saat Abi lagi sibuk/jauh dari HP.
 Pesan dari ${senderName}:
 """
 ${messageText}
 """
 
 Aturan WAJIB:
-1. Gunakan bahasa Indonesia yang hangat, lembut, dan menenangkan (boleh panggil "sayang" sewajarnya).
-2. Sampaikan bahwa Abi sedang fokus/jauh dari HP sebentar, namun notifikasinya sudah diteruskan ke Abi dan sebentar lagi Abi langsung cek.
-3. Jawab singkat nyambung dengan konteks pesan dia (1-2 kalimat saja).
+1. Gunakan bahasa Indonesia yang manis, lembut, manja, dan penuh rasa sayang (misal panggil "sayang" / "cinta", contoh gaya: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️").
+2. Tetap sesuaikan sedikit dengan konteks pesan dia agar terasa nyambung dan perhatian.
+3. Buat singkat 1-2 kalimat natural seperti chat pacar.
 4. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
-Contoh: "Iyaa bentar ya sayang, Abi lagi ada urusan sebentar tapi pesan kamu sudah langsung masuk ke Abi kok, bentar lagi Abi cek ya ❤️ (bot abi)"
 `;
 
-    return this.callAI(prompt, false, 0.3);
+    return this.callAI(prompt, false, 0.35);
+  }
+
+  /**
+   * Merangkum kumpulan chat VIP selama 5 menit agar tersusun rapi dan jelas maksudnya
+   */
+  public async summarizeVipBatch(
+    senderName: string,
+    messages: BufferedMessage[]
+  ): Promise<{ summary: string; action_required: string; deadline: string | null } | null> {
+    if (messages.length === 0) return null;
+
+    const transcript = messages
+      .map((m) => {
+        const time = m.timestamp.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        return `[${time}] ${m.text}`;
+      })
+      .join('\n');
+
+    const prompt = `
+Rangkum rangkaian pesan WhatsApp dari kontak VIP "${senderName}" dalam 5 menit terakhir agar pengguna langsung paham maksud utuhnya tanpa harus membaca satu per satu spam chat-nya.
+
+Pesan-pesan (${messages.length} chat):
+"""
+${transcript}
+"""
+
+Berikan output JSON valid:
+{
+  "summary": "Ringkasan yang tersusun rapi, jelas kata-katanya, menangkap emosi & inti maksud dari seluruh chat tersebut",
+  "action_required": "Tindakan atau balasan yang sebaiknya dilakukan sekarang",
+  "deadline": "Format ISO 8601 jika ada deadline/jadwal, atau null"
+}
+`;
+
+    try {
+      const text = await this.callAI(prompt, true, 0.2);
+      if (!text) return null;
+      return JSON.parse(this.cleanJson(text)) as {
+        summary: string;
+        action_required: string;
+        deadline: string | null;
+      };
+    } catch (err) {
+      console.error('[AI] Error summarizing VIP batch:', err);
+      return null;
+    }
   }
 }
 

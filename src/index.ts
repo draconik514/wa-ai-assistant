@@ -8,11 +8,65 @@ import { telegramService } from './services/telegram.js';
 import { calendarService } from './services/calendar.js';
 import { whatsAppService } from './services/whatsapp.js';
 import { taskStore } from './storage/taskStore.js';
-import { AUTO_SUMMARIZE_THRESHOLD, summaryBuffer } from './storage/summaryBuffer.js';
+import { targetStore } from './storage/targetStore.js';
+import { AUTO_SUMMARIZE_THRESHOLD, BufferedMessage, summaryBuffer } from './storage/summaryBuffer.js';
 import { quietQueue } from './storage/quietQueue.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
 
+interface VipBatchState {
+  senderName: string;
+  messages: BufferedMessage[];
+  autoReplySent: string | null;
+  timer: NodeJS.Timeout;
+}
+
 const vipReplyCooldown = new Map<string, number>();
+const vipBatches = new Map<string, VipBatchState>();
+
+async function flushVipBatch(senderJid: string) {
+  const batch = vipBatches.get(senderJid);
+  if (!batch) return;
+  vipBatches.delete(senderJid);
+
+  if (targetStore.isVipPaused(batch.senderName, senderJid)) {
+    console.log(`⏸️ [VIP Paused] Rangkuman batch untuk ${batch.senderName} dibatalkan karena sedang /pause.`);
+    return;
+  }
+
+  console.log(`📰 [VIP Batch] Merangkum ${batch.messages.length} pesan dari ${batch.senderName}...`);
+  const summaryObj = await geminiService.summarizeVipBatch(batch.senderName, batch.messages);
+  const rawJoined = batch.messages.map((m) => `• ${m.text}`).join('\n');
+
+  const teleOk = await telegramService.sendVipBatchAlert(
+    batch.senderName,
+    summaryObj,
+    batch.messages.length,
+    rawJoined,
+    batch.autoReplySent
+  );
+
+  if (summaryObj?.deadline) {
+    const newTask = taskStore.addTask({
+      type: 'TUGAS_KULIAH',
+      title: `[VIP ${batch.senderName}] ${summaryObj.summary.slice(0, 45)}`,
+      summary: summaryObj.summary,
+      actionRequired: summaryObj.action_required,
+      deadlineIso: summaryObj.deadline,
+      locationOrLink: null,
+      urgency: 'CRITICAL',
+      groupName: `VIP: ${batch.senderName}`,
+      sender: batch.senderName,
+      messageSnippet: rawJoined.slice(0, 300),
+    });
+    await calendarService.createDeadlineEvent(newTask);
+  }
+
+  console.log(
+    teleOk
+      ? `   ✅ Rangkuman VIP (${batch.senderName}) terkirim ke Telegram!`
+      : `   ❌ GAGAL mengirim rangkuman VIP (${batch.senderName}) ke Telegram!`
+  );
+}
 
 async function flushQuietNotifications() {
   const items = quietQueue.getAndClear();
@@ -85,7 +139,8 @@ async function main() {
   initDailyReminderJob();
   telegramService.startCommandListener(
     flushAllSummaries,
-    whatsAppService.sendReply.bind(whatsAppService)
+    whatsAppService.sendReply.bind(whatsAppService),
+    whatsAppService.isConnected.bind(whatsAppService)
   );
 
   // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
@@ -118,70 +173,58 @@ async function main() {
     // Simpan riwayat singkat di RAM untuk fitur /tanya
     summaryBuffer.recordHistory(groupName, senderName, messageText, timestamp);
 
-    // MODE A: VIP DARURAT TINGKAT DEWA (Tiwi & Bunda) — SELALU TEMBUS 24 JAM!
+    // MODE A: VIP DARURAT (Tiwi & Bunda) — Rangkum per 5 menit + Pauseable + Auto-reply 5 menit
     if (mode === 'VIP_EMERGENCY') {
-      try {
-        console.log('🚨 [VIP EMERGENCY] Pesan dari kontak VIP! Memproses mode darurat...');
-        const vipAnalysis = await geminiService.analyzeVipMessage(messageText, {
-          senderName,
-          timestamp,
-        });
+      if (targetStore.isVipPaused(senderName, senderJid)) {
+        console.log(`⏸️ [VIP Paused] Pesan dari ${senderName} dilewati (sedang mode /pause).`);
+        return;
+      }
 
-        // Cek Cooldown 30 menit untuk auto-reply WA (anti-banned & anti-spam)
-        let autoReplyText: string | null = null;
-        const now = Date.now();
-        const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
-        const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
-        const isBunda = senderName.toLowerCase().includes('bunda');
-        const shouldAutoReply =
-          now - lastReplyAt >= cooldownMs &&
-          (isBunda || (vipAnalysis && vipAnalysis.category !== 'CHAT_BIASA'));
+      const existing = vipBatches.get(senderJid);
+      if (existing) {
+        existing.messages.push({ sender: senderName, text: messageText, timestamp });
+        existing.senderName = senderName;
+        console.log(`⏳ [VIP Batch] Tambahan pesan dari ${senderName} (${existing.messages.length} pesan dalam antrean 5m).`);
+        return;
+      }
 
-        if (shouldAutoReply) {
+      // Pesan pertama di jendela 5 menit -> cek auto-reply cooldown 5 menit
+      let autoReplyText: string | null = null;
+      const now = Date.now();
+      const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
+      const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
+
+      if (now - lastReplyAt >= cooldownMs) {
+        try {
           const generatedReply = await geminiService.generateVipAutoReply(senderName, messageText);
           if (generatedReply) {
             const sent = await whatsAppService.sendReply(senderJid, generatedReply);
             if (sent.ok) {
               autoReplyText = generatedReply;
               vipReplyCooldown.set(senderJid, now);
-              console.log(`   ✉️ Auto-reply VIP terkirim ke ${senderName} (cooldown ${config.preferences.vipCooldownMinutes}m dimulai).`);
+              console.log(`   ✉️ Auto-reply VIP terkirim ke ${senderName} (cooldown ${config.preferences.vipCooldownMinutes}m).`);
             }
           }
-        } else if (now - lastReplyAt < cooldownMs) {
-          console.log(`   ⏳ Auto-reply VIP untuk ${senderName} sedang cooldown, hanya diteruskan ke Telegram.`);
+        } catch (err) {
+          console.error('[VIP AutoReply] Error:', err);
         }
-
-        const teleOk = await telegramService.sendVipEmergencyAlert(
-          senderName,
-          messageText,
-          vipAnalysis,
-          autoReplyText
-        );
-
-        if (vipAnalysis?.deadline) {
-          const newTask = taskStore.addTask({
-            type: 'TUGAS_KULIAH',
-            title: `[VIP ${senderName}] ${vipAnalysis.category}`,
-            summary: vipAnalysis.summary,
-            actionRequired: vipAnalysis.action_required,
-            deadlineIso: vipAnalysis.deadline,
-            locationOrLink: null,
-            urgency: 'CRITICAL',
-            groupName: `VIP: ${senderName}`,
-            sender: senderName,
-            messageSnippet: messageText,
-          });
-          await calendarService.createDeadlineEvent(newTask);
-        }
-        console.log(
-          teleOk
-            ? '   ✅ Alert Darurat VIP terkirim ke Telegram!'
-            : '   ❌ GAGAL mengirim Alert Darurat VIP ke Telegram!'
-        );
-      } catch (err) {
-        console.error('[VIP Pipeline] Error:', err);
-        await telegramService.sendVipEmergencyAlert(senderName, messageText, null);
+      } else {
+        console.log(`   ⏳ Auto-reply VIP untuk ${senderName} masih dalam cooldown ${config.preferences.vipCooldownMinutes}m.`);
       }
+
+      const batchMs = config.preferences.vipBatchMinutes * 60 * 1000;
+      const timer = setTimeout(() => {
+        flushVipBatch(senderJid).catch((err) => console.error('[VIP Batch] Flush error:', err));
+      }, batchMs);
+
+      vipBatches.set(senderJid, {
+        senderName,
+        messages: [{ sender: senderName, text: messageText, timestamp }],
+        autoReplySent: autoReplyText,
+        timer,
+      });
+
+      console.log(`⏳ [VIP Batch] Pesan pertama dari ${senderName} ditampung. Rangkuman akan dikirim ke Telegram dalam ${config.preferences.vipBatchMinutes} menit.`);
       return;
     }
 

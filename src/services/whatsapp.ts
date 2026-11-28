@@ -32,6 +32,11 @@ export class WhatsAppService {
   private savedContactNames = new Map<string, string>();
   private onMessageCallback: OnMessageHandler | null = null;
   private isConnecting = false;
+  private connected = false;
+
+  public isConnected(): boolean {
+    return this.connected;
+  }
 
   public setMessageHandler(handler: OnMessageHandler) {
     this.onMessageCallback = handler;
@@ -51,6 +56,7 @@ export class WhatsAppService {
       version,
       auth: state,
       printQRInTerminal: false,
+      markOnlineOnConnect: false, // Penting: jangan tampilkan status "Online" terus-menerus
       logger: pino({ level: 'silent' }),
     });
 
@@ -71,6 +77,7 @@ export class WhatsAppService {
 
       if (connection === 'close') {
         this.isConnecting = false;
+        this.connected = false;
         const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
         const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
 
@@ -85,7 +92,9 @@ export class WhatsAppService {
         }
       } else if (connection === 'open') {
         this.isConnecting = false;
-        console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP!\n');
+        this.connected = true;
+        await sock.sendPresenceUpdate('unavailable').catch(() => {});
+        console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP (Mode Offline/Stealth)!\n');
       }
     });
 
@@ -254,7 +263,7 @@ export class WhatsAppService {
       await this.sock.sendPresenceUpdate('composing', targetJid);
       await new Promise((r) => setTimeout(r, 2000));
       await this.sock.sendMessage(targetJid, { text });
-      await this.sock.sendPresenceUpdate('paused', targetJid);
+      await this.sock.sendPresenceUpdate('unavailable', targetJid);
       return { ok: true };
     } catch (err: any) {
       console.error('[WhatsApp] Gagal kirim pesan WA:', err);
