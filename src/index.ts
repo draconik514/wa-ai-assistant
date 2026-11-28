@@ -84,6 +84,27 @@ async function flushQuietNotifications() {
   );
 }
 
+async function triggerMeetingWakeUpAlarm(
+  groupName: string,
+  senderName: string,
+  url: string,
+  label: string
+) {
+  console.log(`🔔 [Wake-Up Alarm] Link Meeting terdeteksi di "${groupName}"! Mengirim 5x ping alarm ke Telegram...`);
+  await telegramService.sendMessage(
+    `🔔🚨 <b>ALARM BANGUN TIDUR: LINK MEETING MASUK!</b>\n\n🏢 <b>Grup:</b> ${groupName}\n👤 <b>Pengirim:</b> ${senderName}\n📋 <b>Agenda:</b> ${label}\n🔗 <b>Link:</b> ${url}\n\n⚡ <i>Segera bangun dan klik link di atas sekarang!</i>`,
+    'HTML'
+  );
+
+  for (let i = 2; i <= 5; i++) {
+    setTimeout(() => {
+      telegramService
+        .sendMessage(`🔔🔔 <b>BANGUN! KELAS / MEETING DIMULAI (${i}/5)</b>\n🔗 ${url}`, 'HTML')
+        .catch(() => {});
+    }, (i - 1) * 4000);
+  }
+}
+
 async function extractAndSaveLinks(messageText: string, groupName: string, senderName: string) {
   const urlMatches = messageText.match(/https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi);
   if (!urlMatches || urlMatches.length === 0) return;
@@ -101,6 +122,12 @@ async function extractAndSaveLinks(messageText: string, groupName: string, sende
         sender: senderName,
       });
       console.log(`🔗 [Link Vault] Tersimpan: [${category}] ${label} -> ${cleanUrl}`);
+
+      // Jika link Zoom / Google Meet baru masuk di grup, bunyikan Alarm Bangun Tidur (5x ping)!
+      const isMeetingUrl = /zoom\.us|meet\.google\.com/i.test(cleanUrl);
+      if (category === 'MEETING' || isMeetingUrl) {
+        triggerMeetingWakeUpAlarm(groupName, senderName, cleanUrl, label).catch(() => {});
+      }
     } catch (err) {
       console.error('[Link Vault] Error saving link:', err);
     }

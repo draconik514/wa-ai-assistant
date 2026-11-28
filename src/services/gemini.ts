@@ -3,6 +3,7 @@ import { config } from '../config/env.js';
 import { BufferedMessage, RecentHistoryItem } from '../storage/summaryBuffer.js';
 import { TaskItem } from '../storage/taskStore.js';
 import { LinkCategory } from '../storage/linkStore.js';
+import { aiUsageStore } from '../storage/aiUsageStore.js';
 
 export interface VipAnalysis {
   category: 'DARURAT_MINTA_TOLONG' | 'KHAWATIR_PANGGILAN' | 'TUGAS_KULIAH' | 'CHAT_BIASA';
@@ -56,6 +57,12 @@ export class GeminiService {
         temperature,
       },
     });
+    const meta = (response as any).usageMetadata;
+    aiUsageStore.recordSuccess('gemini', {
+      promptTokens: meta?.promptTokenCount,
+      completionTokens: meta?.candidatesTokenCount,
+      totalTokens: meta?.totalTokenCount,
+    });
     return response.text?.trim() || null;
   }
 
@@ -87,6 +94,15 @@ export class GeminiService {
     }
 
     const data = (await res.json()) as any;
+    aiUsageStore.recordSuccess('groq', {
+      promptTokens: data?.usage?.prompt_tokens,
+      completionTokens: data?.usage?.completion_tokens,
+      totalTokens: data?.usage?.total_tokens,
+      rateLimitRequestsLimit: res.headers.get('x-ratelimit-limit-requests'),
+      rateLimitRequestsRemaining: res.headers.get('x-ratelimit-remaining-requests'),
+      rateLimitTokensLimit: res.headers.get('x-ratelimit-limit-tokens'),
+      rateLimitTokensRemaining: res.headers.get('x-ratelimit-remaining-tokens'),
+    });
     return data?.choices?.[0]?.message?.content?.trim() || null;
   }
 
@@ -124,7 +140,9 @@ export class GeminiService {
       try {
         const result = await provider.fn();
         if (result) return result;
-      } catch (err) {
+      } catch (err: any) {
+        const key = provider.name === 'Gemini' ? 'gemini' : 'groq';
+        aiUsageStore.recordError(key, err?.message || String(err));
         console.warn(`[AI] ${provider.name} gagal/limit, mencoba cadangan jika tersedia...`, err);
       }
     }
@@ -301,13 +319,21 @@ Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "
 
       if (!res.ok) {
         const err = await res.text();
+        aiUsageStore.recordError('groqMedia', `HTTP ${res.status}: ${err}`);
         console.error('[MediaAI] Groq Whisper error:', res.status, err);
         return null;
       }
 
       const data = (await res.json()) as { text?: string };
+      aiUsageStore.recordSuccess('groqMedia', {
+        rateLimitRequestsLimit: res.headers.get('x-ratelimit-limit-requests'),
+        rateLimitRequestsRemaining: res.headers.get('x-ratelimit-remaining-requests'),
+        rateLimitTokensLimit: res.headers.get('x-ratelimit-limit-tokens'),
+        rateLimitTokensRemaining: res.headers.get('x-ratelimit-remaining-tokens'),
+      });
       return data.text?.trim() || null;
-    } catch (err) {
+    } catch (err: any) {
+      aiUsageStore.recordError('groqMedia', err?.message || String(err));
       console.error('[MediaAI] Error transcribing audio:', err);
       return null;
     }
@@ -348,10 +374,18 @@ Tuliskan ringkasan isi lengkapnya dalam Bahasa Indonesia yang jelas. Jika ini ha
         config: { temperature: 0.1 },
       });
 
+      const meta = (response as any).usageMetadata;
+      aiUsageStore.recordSuccess('gemini', {
+        promptTokens: meta?.promptTokenCount,
+        completionTokens: meta?.candidatesTokenCount,
+        totalTokens: meta?.totalTokenCount,
+      });
+
       const out = response.text?.trim() || '';
       if (!out || out === 'NO_IMPORTANT_TEXT') return null;
       return out;
-    } catch (err) {
+    } catch (err: any) {
+      aiUsageStore.recordError('gemini', err?.message || String(err));
       console.error('[MediaAI] Error extracting image/PDF:', err);
       return null;
     }

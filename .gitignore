@@ -6,3 +6,4 @@ auth_info_baileys/
 credentials/service-account.json
 data/tasks.json
 data/links.json
+data/ai-usage.json

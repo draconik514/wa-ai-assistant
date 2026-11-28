@@ -7,6 +7,7 @@ import { config } from '../config/env.js';
 import { taskStore } from '../storage/taskStore.js';
 import { targetStore } from '../storage/targetStore.js';
 import { linkStore } from '../storage/linkStore.js';
+import { aiUsageStore } from '../storage/aiUsageStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
 
@@ -177,6 +178,12 @@ export class DashboardService {
       freeMemGb: (os.freemem() / 1024 / 1024 / 1024).toFixed(2),
       diskInfo,
       quietHours: quietQueue.isQuietHours(),
+      aiUsage: aiUsageStore.getStats(),
+      aiModels: {
+        gemini: config.gemini.model,
+        groq: config.grok.model,
+        mode: config.grok.mode,
+      },
       tasks: taskStore.getAll().slice().reverse(),
       links: linkStore.getAll(),
       targets: targetStore.getConfig(),
@@ -292,6 +299,14 @@ export class DashboardService {
       <div class="card"><div class="stat-label">RAM Bot / Server</div><div class="stat-val" id="stMem">-</div></div>
       <div class="card"><div class="stat-label">Storage VPS</div><div class="stat-val" id="stDisk">-</div></div>
       <div class="card"><div class="stat-label">Uptime & Mode</div><div class="stat-val" id="stUp">-</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <h3 style="margin:0">🤖 Monitor Token & Limit AI</h3>
+        <span class="muted" id="aiDateBadge">Mode: -</span>
+      </div>
+      <div class="grid" style="margin-bottom:0" id="aiStatsGrid"></div>
     </div>
 
     <div class="two-col">
@@ -431,7 +446,48 @@ async function loadState() {
 
     window._allLinks = s.links || [];
     renderLinks();
+    renderAiStats(s.aiUsage, s.aiModels);
   } catch (e) {}
+}
+
+function renderAiStats(u, models) {
+  if (!u) return;
+  document.getElementById('aiDateBadge').textContent = 'Tanggal: ' + esc(u.date) + ' | Mode: ' + esc(models?.mode || 'fallback');
+  const cards = [
+    {
+      title: '🔵 Google Gemini',
+      model: models?.gemini || 'gemini-3.5-flash-lite',
+      data: u.gemini,
+      limitNote: 'Free Tier Google AI Studio (Reset Harian)'
+    },
+    {
+      title: '🟣 Groq Chat (Key #1)',
+      model: models?.groq || 'openai/gpt-oss-20b',
+      data: u.groq,
+      limitNote: u.groq.rateLimitRequestsRemaining
+        ? 'Sisa Req: ' + u.groq.rateLimitRequestsRemaining + ' / ' + (u.groq.rateLimitRequestsLimit || '?') + ' | Sisa Token: ' + (u.groq.rateLimitTokensRemaining || '?')
+        : 'Menunggu panggilan Groq berikutnya...'
+    },
+    {
+      title: '🎙️ Groq Whisper Media (Key #2)',
+      model: 'whisper-large-v3-turbo',
+      data: u.groqMedia,
+      limitNote: u.groqMedia.rateLimitRequestsRemaining
+        ? 'Sisa Req Audio: ' + u.groqMedia.rateLimitRequestsRemaining + ' / ' + (u.groqMedia.rateLimitRequestsLimit || '?')
+        : 'Khusus transkrip Voice Note'
+    }
+  ];
+  document.getElementById('aiStatsGrid').innerHTML = cards.map(c => {
+    const errHtml = c.data.lastError ? \`<div style="color:#f87171;font-size:11px;margin-top:6px">⚠️ \${esc(c.data.lastError.slice(0,90))}</div>\` : '';
+    return \`<div class="task-item" style="margin:0">
+      <div style="font-weight:700;font-size:14px">\${c.title}</div>
+      <div class="muted" style="margin-bottom:8px">\${esc(c.model)}</div>
+      <div style="font-size:13px">Hari ini: <b>\${c.data.requestsToday}</b> req • <b>\${(c.data.totalTokensToday||0).toLocaleString('id-ID')}</b> token</div>
+      <div class="muted" style="margin-top:3px">Total semua: \${c.data.requestsTotal} req • \${(c.data.totalTokensAllTime||0).toLocaleString('id-ID')} token</div>
+      <div style="font-size:11px;color:#7dd3fc;margin-top:6px">\${esc(c.limitNote)}</div>
+      \${errHtml}
+    </div>\`;
+  }).join('');
 }
 
 function renderLinks() {
