@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../config/env.js';
-import { BufferedMessage } from '../storage/summaryBuffer.js';
+import { BufferedMessage, RecentHistoryItem } from '../storage/summaryBuffer.js';
+import { TaskItem } from '../storage/taskStore.js';
 
 export interface VipAnalysis {
   category: 'DARURAT_MINTA_TOLONG' | 'KHAWATIR_PANGGILAN' | 'TUGAS_KULIAH' | 'CHAT_BIASA';
@@ -258,6 +259,148 @@ Buat rangkuman padat, rapi, dan mudah dibaca dalam bahasa Indonesia dengan forma
 - ... (jika tidak ada, tulis "Tidak ada")
 
 Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja agar rapi saat dikirim ke Telegram.
+`;
+
+    return this.callAI(prompt, false, 0.2);
+  }
+
+  /**
+   * Fitur 1A: Transkrip Voice Note / Audio menggunakan Groq Whisper API Key Khusus Media
+   */
+  public async transcribeAudioWithGroqMedia(
+    audioBuffer: Buffer,
+    mimeType: string = 'audio/ogg'
+  ): Promise<string | null> {
+    const mediaKey = config.grok.mediaApiKey;
+    if (!mediaKey || mediaKey.startsWith('your_')) {
+      console.warn('[MediaAI] GROK_MEDIA_API_KEY belum diisi, skip transkrip Voice Note.');
+      return null;
+    }
+
+    try {
+      const ext = mimeType.includes('mp4') || mimeType.includes('m4a')
+        ? 'm4a'
+        : mimeType.includes('mpeg') || mimeType.includes('mp3')
+        ? 'mp3'
+        : 'ogg';
+
+      const form = new FormData();
+      const blob = new Blob([new Uint8Array(audioBuffer)], { type: mimeType });
+      form.append('file', blob, `voicenote.${ext}`);
+      form.append('model', 'whisper-large-v3-turbo');
+      form.append('language', 'id');
+
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${mediaKey}`,
+        },
+        body: form,
+      });
+
+      if (!res.ok) {
+        const err = await res.text();
+        console.error('[MediaAI] Groq Whisper error:', res.status, err);
+        return null;
+      }
+
+      const data = (await res.json()) as { text?: string };
+      return data.text?.trim() || null;
+    } catch (err) {
+      console.error('[MediaAI] Error transcribing audio:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Fitur 1B: Ekstrak teks & info penting dari Gambar atau Dokumen PDF menggunakan Gemini Multimodal
+   */
+  public async extractTextFromImageOrPdf(
+    fileBuffer: Buffer,
+    mimeType: string
+  ): Promise<string | null> {
+    if (!this.ai) return null;
+
+    try {
+      const prompt = `
+Bacalah isi gambar atau dokumen PDF ini dengan teliti.
+Ekstrak seluruh informasi penting yang tertulis di dalamnya (terutama jika ada pengumuman kampus/prodi, jadwal kuliah, undangan meeting, surat edaran, tugas, atau deadline).
+Tuliskan ringkasan isi lengkapnya dalam Bahasa Indonesia yang jelas. Jika ini hanya stiker/meme kosong tanpa informasi teks penting, balas tepat: "NO_IMPORTANT_TEXT".
+      `.trim();
+
+      const response = await this.ai.models.generateContent({
+        model: config.gemini.model,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                inlineData: {
+                  data: fileBuffer.toString('base64'),
+                  mimeType,
+                },
+              },
+              { text: prompt },
+            ],
+          },
+        ],
+        config: { temperature: 0.1 },
+      });
+
+      const out = response.text?.trim() || '';
+      if (!out || out === 'NO_IMPORTANT_TEXT') return null;
+      return out;
+    } catch (err) {
+      console.error('[MediaAI] Error extracting image/PDF:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Fitur 3: Jawab pertanyaan user di Telegram (/tanya) berdasarkan daftar tugas & obrolan terbaru
+   */
+  public async answerUserQuestion(
+    question: string,
+    tasks: TaskItem[],
+    recentMessages: RecentHistoryItem[]
+  ): Promise<string | null> {
+    const tasksContext =
+      tasks.length === 0
+        ? '(Tidak ada tugas/deadline aktif saat ini)'
+        : tasks
+            .map((t, i) => {
+              const dl = t.deadlineIso
+                ? new Date(t.deadlineIso).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
+                : 'Tanpa deadline';
+              return `${i + 1}. [${t.type} | ${t.urgency}] ${t.title} — Deadline: ${dl} | Grup: ${t.groupName} | Info: ${t.summary} | Lokasi: ${t.locationOrLink || '-'}`;
+            })
+            .join('\n');
+
+    const chatContext =
+      recentMessages.length === 0
+        ? '(Belum ada riwayat chat terbaru)'
+        : recentMessages
+            .map((m) => {
+              const time = m.timestamp.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+              return `[${time}] [${m.groupName}] ${m.sender}: ${m.text}`;
+            })
+            .join('\n');
+
+    const prompt = `
+Anda adalah asisten pribadi AI pengguna. Jawablah pertanyaan pengguna secara akurat, padat, dan ramah berdasarkan data tugas aktif dan riwayat pesan WhatsApp terbaru di bawah ini.
+
+Waktu sekarang: ${new Date().toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' })}
+
+Daftar Tugas & Jadwal Aktif:
+${tasksContext}
+
+Riwayat Chat WhatsApp Terbaru:
+${chatContext}
+
+Pertanyaan Pengguna:
+"${question}"
+
+Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan markdown ** agar rapi di Telegram). Jika informasinya tidak ada dalam data di atas, katakan jujur bahwa informasinya belum tercatat.
 `;
 
     return this.callAI(prompt, false, 0.2);

@@ -11,6 +11,7 @@ export const config = {
   },
   grok: {
     apiKey: process.env.GROK_API_KEY || '',
+    mediaApiKey: process.env.GROK_MEDIA_API_KEY || process.env.GROK_API_KEY || '',
     baseUrl: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
     model: process.env.GROK_MODEL || 'grok-3-mini-fast',
     mode: (process.env.AI_MODE || 'fallback') as 'fallback' | 'round_robin',

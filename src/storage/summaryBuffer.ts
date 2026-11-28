@@ -4,11 +4,28 @@ export interface BufferedMessage {
   timestamp: Date;
 }
 
+export interface RecentHistoryItem extends BufferedMessage {
+  groupName: string;
+}
+
 const MAX_MESSAGES_PER_GROUP = 50;
+const MAX_RECENT_HISTORY = 40;
 export const AUTO_SUMMARIZE_THRESHOLD = 15;
 
 export class SummaryBuffer {
   private buffers = new Map<string, BufferedMessage[]>();
+  private recentHistory: RecentHistoryItem[] = [];
+
+  public recordHistory(groupName: string, sender: string, text: string, timestamp: Date) {
+    this.recentHistory.push({ groupName, sender, text, timestamp });
+    if (this.recentHistory.length > MAX_RECENT_HISTORY) {
+      this.recentHistory.shift();
+    }
+  }
+
+  public getRecentHistory(): RecentHistoryItem[] {
+    return this.recentHistory;
+  }
 
   public addMessage(groupName: string, sender: string, text: string, timestamp: Date): number {
     const list = this.buffers.get(groupName) || [];

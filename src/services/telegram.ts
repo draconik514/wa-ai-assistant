@@ -1,7 +1,8 @@
 import { config } from '../config/env.js';
-import { TaskItem } from '../storage/taskStore.js';
+import { TaskItem, taskStore } from '../storage/taskStore.js';
 import { targetStore } from '../storage/targetStore.js';
-import { VipAnalysis } from './gemini.js';
+import { summaryBuffer } from '../storage/summaryBuffer.js';
+import { geminiService, VipAnalysis } from './gemini.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 
@@ -277,8 +278,11 @@ ${this.escapeHtml(summaryText)}
   private async registerMenuCommands() {
     await this.callApi('setMyCommands', {
       commands: [
-        { command: 'list', description: 'Lihat semua grup, VIP & chat yang dipantau' },
+        { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
+        { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
+        { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
         { command: 'rangkum', description: 'Rangkum semua obrolan grup sekarang' },
+        { command: 'list', description: 'Lihat semua grup, VIP & chat yang dipantau' },
         { command: 'add_rangkum_info', description: 'Tambah grup Rangkum + Info Penting' },
         { command: 'add_rangkum_aja', description: 'Tambah grup Rangkum Harian Saja' },
         { command: 'add_info', description: 'Tambah grup Info Penting Saja' },
@@ -320,10 +324,82 @@ Kelola semua grup & kontak langsung dari Telegram:
 🗑️ <b>DELETE (Hapus):</b>
 /hapus <i>Nama Grup / Kontak</i>
 
-📰 <b>AKSI LANGSUNG:</b>
+📰 <b>AKSI & TUGAS:</b>
+/tugas — Lihat semua deadline aktif
+/selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
+/tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /rangkum — Rangkum semua obrolan grup sekarang juga`,
         'HTML'
       );
+      return;
+    }
+
+    if (cmd === '/tugas') {
+      const active = taskStore.getActivePending();
+      if (active.length === 0) {
+        await this.sendMessage('🎉 <b>Tidak ada tugas atau deadline aktif saat ini!</b> Semua beres.', 'HTML');
+        return;
+      }
+
+      let body = '';
+      active.forEach((t, i) => {
+        const dl = t.deadlineIso
+          ? new Date(t.deadlineIso).toLocaleString('id-ID', {
+              weekday: 'short',
+              day: 'numeric',
+              month: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+            })
+          : 'Tanpa deadline';
+        const badge = t.urgency === 'CRITICAL' || t.urgency === 'HIGH' ? '🔥' : '📌';
+        body += `\n<b>${i + 1}.</b> ${badge} <b>${this.escapeHtml(t.title)}</b>\n   ⏰ ${dl} | 🏢 ${this.escapeHtml(t.groupName)}\n   🎯 <i>${this.escapeHtml(t.actionRequired)}</i>\n`;
+      });
+
+      await this.sendMessage(
+        `📝 <b>DAFTAR TUGAS & DEADLINE AKTIF (${active.length})</b>\n${body}\n💡 <i>Ketik <code>/selesai 1</code> untuk menandai tugas nomor 1 sudah selesai.</i>`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/selesai') {
+      const idx = parseInt(arg, 10);
+      if (isNaN(idx) || idx < 1) {
+        await this.sendMessage('⚠️ Contoh: <code>/selesai 1</code> (cek nomornya lewat /tugas)', 'HTML');
+        return;
+      }
+      const doneTask = taskStore.markDoneByIndex(idx);
+      if (doneTask) {
+        await this.sendMessage(
+          `✅ Tugas #${idx} (<b>${this.escapeHtml(doneTask.title)}</b>) ditandai <b>SELESAI</b>! Tidak akan diingatkan lagi.`,
+          'HTML'
+        );
+      } else {
+        await this.sendMessage(`❌ Tugas nomor ${idx} tidak ditemukan. Ketik /tugas untuk melihat daftarnya.`, 'HTML');
+      }
+      return;
+    }
+
+    if (cmd === '/tanya') {
+      if (!arg) {
+        await this.sendMessage(
+          '⚠️ Contoh: <code>/tanya minggu ini ada deadline atau jadwal rapat apa aja?</code>',
+          'HTML'
+        );
+        return;
+      }
+      await this.sendMessage('🧠 <i>AI sedang mencari jawaban dari tugas & obrolan terbaru...</i>', 'HTML');
+      const answer = await geminiService.answerUserQuestion(
+        arg,
+        taskStore.getActivePending(),
+        summaryBuffer.getRecentHistory()
+      );
+      if (answer) {
+        await this.sendMessage(`🤖 <b>Jawaban AI:</b>\n\n${this.escapeHtml(answer)}`, 'HTML');
+      } else {
+        await this.sendMessage('❌ Maaf, AI sedang sibuk/limit. Coba lagi sebentar ya.', 'HTML');
+      }
       return;
     }
 

@@ -2,6 +2,7 @@ import makeWASocket, {
   DisconnectReason,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  downloadMediaMessage,
   WAMessage,
   WASocket,
 } from '@whiskeysockets/baileys';
@@ -9,8 +10,8 @@ import qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import path from 'path';
 import { Boom } from '@hapi/boom';
-import { config } from '../config/env.js';
 import { MatchMode, targetStore } from '../storage/targetStore.js';
+import { geminiService } from './gemini.js';
 
 export type OnMessageHandler = (data: {
   messageText: string;
@@ -96,10 +97,7 @@ export class WhatsAppService {
   private async processIncomingMessage(msg: WAMessage): Promise<void> {
     if (msg.key.fromMe) return;
     const remoteJid = msg.key.remoteJid;
-    if (!remoteJid || remoteJid === 'status@broadcast') return;
-
-    const text = this.extractText(msg);
-    if (!text || text.trim().length === 0) return;
+    if (!remoteJid || remoteJid === 'status@broadcast' || !msg.message) return;
 
     const isGroup = remoteJid.endsWith('@g.us');
     let groupName = 'Chat Pribadi';
@@ -113,7 +111,7 @@ export class WhatsAppService {
       ? new Date(Number(msg.messageTimestamp) * 1000)
       : new Date();
 
-    // Validasi filter target (hanya grup dan orang tertentu yang diizinkan)
+    // Validasi filter target terlebih dahulu agar tidak mendownload media dari chat tak dikenal
     const filterCheck = targetStore.isAllowed({
       groupName,
       senderName,
@@ -122,9 +120,16 @@ export class WhatsAppService {
     });
 
     if (!filterCheck.allowed) {
-      // Abaikan chat di luar target yang ditentukan user
       return;
     }
+
+    let text = this.extractText(msg).trim();
+    const mediaText = await this.extractMediaText(msg);
+    if (mediaText) {
+      text = text ? `${text}\n\n${mediaText}` : mediaText;
+    }
+
+    if (!text || text.trim().length === 0) return;
 
     console.log(`\n🎯 [Target Diterima: ${filterCheck.matchedReason}]`);
 
@@ -143,6 +148,50 @@ export class WhatsAppService {
         console.error('[WhatsApp] Error in message handler callback:', err);
       }
     }
+  }
+
+  private async extractMediaText(msg: WAMessage): Promise<string | null> {
+    const m = msg.message;
+    if (!m) return null;
+
+    const audioMsg = m.audioMessage;
+    const imageMsg = m.imageMessage;
+    const docMsg = m.documentMessage || m.documentWithCaptionMessage?.message?.documentMessage;
+
+    const isPdf = docMsg?.mimetype === 'application/pdf';
+    if (!audioMsg && !imageMsg && !isPdf) return null;
+
+    try {
+      const buffer = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
+      if (!buffer || buffer.length === 0) return null;
+
+      if (audioMsg) {
+        console.log('🎙️ [Media] Mendeteksi Voice Note, mentranskrip dengan Groq Whisper...');
+        const transcript = await geminiService.transcribeAudioWithGroqMedia(
+          buffer,
+          audioMsg.mimetype || 'audio/ogg'
+        );
+        return transcript ? `[Voice Note]: ${transcript}` : null;
+      }
+
+      if (imageMsg) {
+        console.log('🖼️ [Media] Mendeteksi Gambar, membaca isi teks/pengumuman dengan Gemini Vision...');
+        const info = await geminiService.extractTextFromImageOrPdf(
+          buffer,
+          imageMsg.mimetype || 'image/jpeg'
+        );
+        return info ? `[Isi Gambar]: ${info}` : null;
+      }
+
+      if (isPdf && docMsg) {
+        console.log('📄 [Media] Mendeteksi Dokumen PDF, membaca isi dengan Gemini...');
+        const info = await geminiService.extractTextFromImageOrPdf(buffer, 'application/pdf');
+        return info ? `[Isi Dokumen PDF "${docMsg.fileName || 'file.pdf'}"]: ${info}` : null;
+      }
+    } catch (err) {
+      console.error('[Media] Gagal memproses media WA:', err);
+    }
+    return null;
   }
 
   private async getGroupName(groupJid: string): Promise<string> {

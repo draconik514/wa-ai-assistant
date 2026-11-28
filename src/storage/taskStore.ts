@@ -16,6 +16,7 @@ export interface TaskItem {
   detectedAt: string;
   status: 'PENDING' | 'DONE' | 'EXPIRED';
   calendarEventId?: string;
+  remindedH1Hour?: boolean;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -59,12 +60,26 @@ export class TaskStore {
 
   public getActivePending(): TaskItem[] {
     const now = new Date();
-    return this.tasks.filter((t) => {
-      if (t.status !== 'PENDING') return false;
-      if (!t.deadlineIso) return true;
-      const d = new Date(t.deadlineIso);
-      return !isNaN(d.getTime()) && d >= now;
-    });
+    return this.tasks
+      .filter((t) => {
+        if (t.status !== 'PENDING') return false;
+        if (!t.deadlineIso) return true;
+        const d = new Date(t.deadlineIso);
+        return !isNaN(d.getTime()) && d >= now;
+      })
+      .sort((a, b) => {
+        if (!a.deadlineIso && !b.deadlineIso) return 0;
+        if (!a.deadlineIso) return 1;
+        if (!b.deadlineIso) return -1;
+        return new Date(a.deadlineIso).getTime() - new Date(b.deadlineIso).getTime();
+      });
+  }
+
+  public markDoneByIndex(index1Based: number): TaskItem | null {
+    const active = this.getActivePending();
+    if (index1Based < 1 || index1Based > active.length) return null;
+    const target = active[index1Based - 1];
+    return this.updateTask(target.id, { status: 'DONE' });
   }
 
   public getUpcomingDeadlines(daysAhead: number = 7): TaskItem[] {

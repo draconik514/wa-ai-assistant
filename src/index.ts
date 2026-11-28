@@ -76,6 +76,9 @@ async function main() {
     console.log(`\n📩 [WA Ingest] [${mode}] dari [${groupName}] ${senderName}:`);
     console.log(`   "${messageText.replace(/\n/g, ' ').slice(0, 100)}..."`);
 
+    // Simpan riwayat singkat di RAM untuk fitur /tanya
+    summaryBuffer.recordHistory(groupName, senderName, messageText, timestamp);
+
     // MODE A: VIP DARURAT TINGKAT DEWA (contoh: Tiwi)
     if (mode === 'VIP_EMERGENCY') {
       try {
