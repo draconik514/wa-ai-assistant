@@ -36,8 +36,13 @@ async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
   const summary = await geminiService.summarizeGroupChat(groupName, msgs);
   if (!summary) return false;
 
-  await telegramService.sendGroupSummary(groupName, summary, msgs.length);
-  return true;
+  const sent = await telegramService.sendGroupSummary(groupName, summary, msgs.length);
+  console.log(
+    sent
+      ? `✅ [Summary] Rangkuman grup "${groupName}" terkirim ke Telegram!`
+      : `❌ [Summary] GAGAL mengirim rangkuman grup "${groupName}" ke Telegram!`
+  );
+  return sent;
 }
 
 async function flushAllSummaries(): Promise<number> {
@@ -146,7 +151,12 @@ async function main() {
           console.log(`   ⏳ Auto-reply VIP untuk ${senderName} sedang cooldown, hanya diteruskan ke Telegram.`);
         }
 
-        await telegramService.sendVipEmergencyAlert(senderName, messageText, vipAnalysis, autoReplyText);
+        const teleOk = await telegramService.sendVipEmergencyAlert(
+          senderName,
+          messageText,
+          vipAnalysis,
+          autoReplyText
+        );
 
         if (vipAnalysis?.deadline) {
           const newTask = taskStore.addTask({
@@ -163,7 +173,11 @@ async function main() {
           });
           await calendarService.createDeadlineEvent(newTask);
         }
-        console.log('   ✅ Alert Darurat VIP terkirim ke Telegram!');
+        console.log(
+          teleOk
+            ? '   ✅ Alert Darurat VIP terkirim ke Telegram!'
+            : '   ❌ GAGAL mengirim Alert Darurat VIP ke Telegram!'
+        );
       } catch (err) {
         console.error('[VIP Pipeline] Error:', err);
         await telegramService.sendVipEmergencyAlert(senderName, messageText, null);
@@ -260,8 +274,12 @@ async function main() {
         );
       } else {
         console.log('   🚀 Mengirim notifikasi ke Telegram...');
-        await telegramService.sendTaskAlert(newTask, calendarLink);
-        console.log('   ✅ Berhasil dikirim ke Telegram!\n');
+        const teleOk = await telegramService.sendTaskAlert(newTask, calendarLink);
+        console.log(
+          teleOk
+            ? '   ✅ Berhasil dikirim ke Telegram!\n'
+            : '   ❌ GAGAL mengirim notifikasi ke Telegram!\n'
+        );
       }
     } catch (err) {
       console.error('[Pipeline] Error processing message:', err);
