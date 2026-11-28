@@ -241,7 +241,8 @@ ${this.escapeHtml(summaryText)}
   public startCommandListener(onSummarizeNow: () => Promise<number>) {
     if (!this.isConfigured()) return;
 
-    console.log('[Telegram] Command listener aktif (/list, /add_rangkum, /add_info, /add_vip, /add_chat, /hapus, /rangkum, /help)');
+    this.registerMenuCommands().catch(() => {});
+    console.log('[Telegram] Command listener aktif (/list, /add_rangkum_info, /add_rangkum_aja, /add_info, /add_vip, /add_chat, /edit, /pindah, /hapus, /rangkum, /help)');
 
     const poll = async () => {
       try {
@@ -268,6 +269,24 @@ ${this.escapeHtml(summaryText)}
     };
 
     setInterval(poll, 3500);
+  }
+
+  private async registerMenuCommands() {
+    await this.callApi('setMyCommands', {
+      commands: [
+        { command: 'list', description: 'Lihat semua grup, VIP & chat yang dipantau' },
+        { command: 'rangkum', description: 'Rangkum semua obrolan grup sekarang' },
+        { command: 'add_rangkum_info', description: 'Tambah grup Rangkum + Info Penting' },
+        { command: 'add_rangkum_aja', description: 'Tambah grup Rangkum Harian Saja' },
+        { command: 'add_info', description: 'Tambah grup Info Penting Saja' },
+        { command: 'add_vip', description: 'Tambah kontak VIP Darurat' },
+        { command: 'add_chat', description: 'Tambah chat pribadi terpilih' },
+        { command: 'edit', description: 'Edit nama target (Nama Lama -> Nama Baru)' },
+        { command: 'pindah', description: 'Pindah mode (Nama -> rangkum_info|info|vip)' },
+        { command: 'hapus', description: 'Hapus grup/kontak dari daftar pantauan' },
+        { command: 'help', description: 'Tampilkan panduan perintah bot' },
+      ],
+    });
   }
 
   private async handleCommand(text: string, onSummarizeNow: () => Promise<number>) {
