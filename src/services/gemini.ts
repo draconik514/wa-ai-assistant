@@ -405,6 +405,49 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
 
     return this.callAI(prompt, false, 0.2);
   }
+
+  /**
+   * Membuat balasan otomatis yang aman & sesuai persona khusus VIP (Bunda vs Tiwi)
+   */
+  public async generateVipAutoReply(
+    senderName: string,
+    messageText: string
+  ): Promise<string | null> {
+    const isBunda = senderName.toLowerCase().includes('bunda');
+
+    const prompt = isBunda
+      ? `
+Anda bertindak sebagai cucu bernama "Abi" yang membalas pesan/Voice Note dari nenek tersayang bernama "Bunda".
+Pesan/Voice Note dari Bunda:
+"""
+${messageText}
+"""
+
+Aturan WAJIB:
+1. Gunakan bahasa Indonesia yang sangat sopan, hormat, santun, dan hangat sebagai cucu kepada neneknya.
+2. Panggil "Bunda" dan sebut diri kamu "Abi".
+3. DILARANG KERAS menggunakan kata "sayang".
+4. DILARANG KERAS menambahkan label "(bot abi)" atau menyebut kata bot/AI.
+5. Jawab sesuai konteks yang Bunda minta (contoh jika Bunda suruh cuci piring: "Iya Bunda, bentar ya Bunda, nanti Abi yang cuci piringnya sebentar ya Bunda.").
+6. Buat singkat 1-2 kalimat natural seperti chat WhatsApp biasa.
+`
+      : `
+Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar Abi bernama "${senderName}" (Tiwi) saat HP Abi sedang disenyapkan.
+Pesan dari ${senderName}:
+"""
+${messageText}
+"""
+
+Aturan WAJIB:
+1. Gunakan bahasa Indonesia yang hangat, lembut, dan menenangkan (boleh panggil "sayang" sewajarnya).
+2. Sampaikan bahwa Abi sedang fokus/jauh dari HP sebentar, namun notifikasinya sudah diteruskan ke Abi dan sebentar lagi Abi langsung cek.
+3. Jawab singkat nyambung dengan konteks pesan dia (1-2 kalimat saja).
+4. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
+Contoh: "Iyaa bentar ya sayang, Abi lagi ada urusan sebentar tapi pesan kamu sudah langsung masuk ke Abi kok, bentar lagi Abi cek ya ❤️ (bot abi)"
+`;
+
+    return this.callAI(prompt, false, 0.3);
+  }
 }
 
 export const geminiService = new GeminiService();

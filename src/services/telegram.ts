@@ -188,7 +188,8 @@ ${taskListStr}
   public async sendVipEmergencyAlert(
     senderName: string,
     messageText: string,
-    analysis: VipAnalysis | null
+    analysis: VipAnalysis | null,
+    autoReplySent?: string | null
   ): Promise<boolean> {
     const categoryLabel: Record<string, string> = {
       DARURAT_MINTA_TOLONG: '🆘 DARURAT / MINTA TOLONG',
@@ -212,15 +213,37 @@ ${taskListStr}
         )}</i>${deadlineText}`
       : '';
 
+    const autoReplyBlock = autoReplySent
+      ? `\n\n🤖 <b>Balasan Otomatis Terkirim ke WA:</b>\n<i>"${this.escapeHtml(autoReplySent)}"</i>`
+      : '';
+
     const msg = `
 🚨🚨🚨 <b>URGENT TINGKAT DEWA [VIP]</b> 🚨🚨🚨
 ❤️ <b>Pengirim:</b> <b>${this.escapeHtml(senderName)}</b>
 🏷️ <b>Status:</b> <code>${catText}</code>
 
 💬 <b>Isi Pesan Asli:</b>
-<blockquote>${this.escapeHtml(messageText)}</blockquote>${analysisBlock}
+<blockquote>${this.escapeHtml(messageText)}</blockquote>${analysisBlock}${autoReplyBlock}
 
-⚡ <i>Segera cek & balas WhatsApp kamu sekarang!</i>
+⚡ <i>Untuk membalas manual dari sini: <code>/balas ${this.escapeHtml(senderName)} pesanmu</code></i>
+    `.trim();
+
+    return this.sendMessage(msg, 'HTML');
+  }
+
+  public async sendMentionAlert(
+    groupName: string,
+    senderName: string,
+    messageText: string
+  ): Promise<boolean> {
+    const msg = `
+🙋 <b>NAMA KAMU DISEBUT DI GRUP!</b>
+
+🏢 <b>Grup:</b> ${this.escapeHtml(groupName)}
+👤 <b>Oleh:</b> ${this.escapeHtml(senderName)}
+
+💬 <b>Pesan:</b>
+<blockquote>${this.escapeHtml(messageText.slice(0, 350))}${messageText.length > 350 ? '...' : ''}</blockquote>
     `.trim();
 
     return this.sendMessage(msg, 'HTML');
@@ -242,11 +265,14 @@ ${this.escapeHtml(summaryText)}
     return this.sendMessage(msg, 'HTML');
   }
 
-  public startCommandListener(onSummarizeNow: () => Promise<number>) {
+  public startCommandListener(
+    onSummarizeNow: () => Promise<number>,
+    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>
+  ) {
     if (!this.isConfigured()) return;
 
     this.registerMenuCommands().catch(() => {});
-    console.log('[Telegram] Command listener aktif (/list, /add_rangkum_info, /add_rangkum_aja, /add_info, /add_vip, /add_chat, /edit, /pindah, /hapus, /rangkum, /help)');
+    console.log('[Telegram] Command listener aktif (/tugas, /selesai, /tanya, /balas, /rangkum, /list, /help)');
 
     const poll = async () => {
       try {
@@ -264,7 +290,7 @@ ${this.escapeHtml(summaryText)}
             // Keamanan: Hanya respon perintah dari Chat ID pemilik
             if (String(msg.chat?.id) !== String(this.chatId)) continue;
 
-            await this.handleCommand(msg.text.trim(), onSummarizeNow);
+            await this.handleCommand(msg.text.trim(), onSummarizeNow, onReplyWa);
           }
         }
       } catch (err) {
@@ -281,6 +307,7 @@ ${this.escapeHtml(summaryText)}
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
         { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
         { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
+        { command: 'balas', description: 'Balas WA dari Telegram (/balas Nama Pesan)' },
         { command: 'rangkum', description: 'Rangkum semua obrolan grup sekarang' },
         { command: 'list', description: 'Lihat semua grup, VIP & chat yang dipantau' },
         { command: 'add_rangkum_info', description: 'Tambah grup Rangkum + Info Penting' },
@@ -296,7 +323,11 @@ ${this.escapeHtml(summaryText)}
     });
   }
 
-  private async handleCommand(text: string, onSummarizeNow: () => Promise<number>) {
+  private async handleCommand(
+    text: string,
+    onSummarizeNow: () => Promise<number>,
+    onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>
+  ) {
     const [cmdRaw, ...rest] = text.trim().split(/\s+/);
     const cmd = cmdRaw.toLowerCase().split('@')[0];
     const arg = rest.join(' ').trim();
@@ -328,9 +359,29 @@ Kelola semua grup & kontak langsung dari Telegram:
 /tugas — Lihat semua deadline aktif
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
+/balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
 /rangkum — Rangkum semua obrolan grup sekarang juga`,
         'HTML'
       );
+      return;
+    }
+
+    if (cmd === '/balas') {
+      const targetName = rest[0];
+      const replyBody = rest.slice(1).join(' ').trim();
+      if (!targetName || !replyBody || !onReplyWa) {
+        await this.sendMessage(
+          '⚠️ Format: <code>/balas NamaKontak Isi pesan balasan</code>\nContoh: <code>/balas Tiwi Iya sayang bentar ya</code>',
+          'HTML'
+        );
+        return;
+      }
+      const res = await onReplyWa(targetName, replyBody);
+      if (res.ok) {
+        await this.sendMessage(`✉️ Balasan terkirim ke WhatsApp <b>${this.escapeHtml(targetName)}</b>:\n<i>"${this.escapeHtml(replyBody)}"</i>`, 'HTML');
+      } else {
+        await this.sendMessage(`❌ Gagal membalas ke <b>${this.escapeHtml(targetName)}</b>: ${this.escapeHtml(res.error || 'Error')}`, 'HTML');
+      }
       return;
     }
 

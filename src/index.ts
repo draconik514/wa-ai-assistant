@@ -9,7 +9,24 @@ import { calendarService } from './services/calendar.js';
 import { whatsAppService } from './services/whatsapp.js';
 import { taskStore } from './storage/taskStore.js';
 import { AUTO_SUMMARIZE_THRESHOLD, summaryBuffer } from './storage/summaryBuffer.js';
+import { quietQueue } from './storage/quietQueue.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
+
+const vipReplyCooldown = new Map<string, number>();
+
+async function flushQuietNotifications() {
+  const items = quietQueue.getAndClear();
+  if (items.length === 0) return;
+
+  const lines = items
+    .map((it, idx) => `${idx + 1}. <b>${it.title}</b>\n   ${it.body}`)
+    .join('\n\n');
+
+  await telegramService.sendMessage(
+    `☀️ <b>SELAMAT PAGI! REKAP NOTIFIKASI JAM TIDUR</b>\n\nAda ${items.length} notifikasi grup yang ditahan semalam:\n\n${lines}`,
+    'HTML'
+  );
+}
 
 async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
   const msgs = summaryBuffer.getAndClear(groupName);
@@ -61,17 +78,34 @@ async function main() {
 
   // 1. Initialize Cron Schedulers & Telegram Command Listener
   initDailyReminderJob();
-  telegramService.startCommandListener(flushAllSummaries);
+  telegramService.startCommandListener(
+    flushAllSummaries,
+    whatsAppService.sendReply.bind(whatsAppService)
+  );
 
   // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
-  cron.schedule('0 21 * * *', () => {
-    console.log('[Scheduler] Menjalankan rangkuman harian otomatis jam 21:00...');
-    flushAllSummaries().catch((err) => console.error('[Scheduler] Summary flush error:', err));
-  });
+  cron.schedule(
+    '0 21 * * *',
+    () => {
+      console.log('[Scheduler] Menjalankan rangkuman harian otomatis jam 21:00...');
+      flushAllSummaries().catch((err) => console.error('[Scheduler] Summary flush error:', err));
+    },
+    { timezone: config.cron.timezone }
+  );
+
+  // Jadwalkan kirim notifikasi yang tertahan saat Jam Tidur tepat pukul 06:00 pagi
+  cron.schedule(
+    '0 6 * * *',
+    () => {
+      console.log('[Scheduler] Mengirim rekap notifikasi jam tidur pukul 06:00...');
+      flushQuietNotifications().catch((err) => console.error('[Scheduler] Quiet flush error:', err));
+    },
+    { timezone: config.cron.timezone }
+  );
 
   // 2. Set Up WhatsApp Listener
   whatsAppService.setMessageHandler(async (data) => {
-    const { messageText, senderName, groupName, mode, timestamp } = data;
+    const { messageText, senderName, senderJid, groupName, isMentioned, mode, timestamp } = data;
 
     console.log(`\n📩 [WA Ingest] [${mode}] dari [${groupName}] ${senderName}:`);
     console.log(`   "${messageText.replace(/\n/g, ' ').slice(0, 100)}..."`);
@@ -79,7 +113,7 @@ async function main() {
     // Simpan riwayat singkat di RAM untuk fitur /tanya
     summaryBuffer.recordHistory(groupName, senderName, messageText, timestamp);
 
-    // MODE A: VIP DARURAT TINGKAT DEWA (contoh: Tiwi)
+    // MODE A: VIP DARURAT TINGKAT DEWA (Tiwi & Bunda) — SELALU TEMBUS 24 JAM!
     if (mode === 'VIP_EMERGENCY') {
       try {
         console.log('🚨 [VIP EMERGENCY] Pesan dari kontak VIP! Memproses mode darurat...');
@@ -88,7 +122,31 @@ async function main() {
           timestamp,
         });
 
-        await telegramService.sendVipEmergencyAlert(senderName, messageText, vipAnalysis);
+        // Cek Cooldown 30 menit untuk auto-reply WA (anti-banned & anti-spam)
+        let autoReplyText: string | null = null;
+        const now = Date.now();
+        const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
+        const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
+        const isBunda = senderName.toLowerCase().includes('bunda');
+        const shouldAutoReply =
+          now - lastReplyAt >= cooldownMs &&
+          (isBunda || (vipAnalysis && vipAnalysis.category !== 'CHAT_BIASA'));
+
+        if (shouldAutoReply) {
+          const generatedReply = await geminiService.generateVipAutoReply(senderName, messageText);
+          if (generatedReply) {
+            const sent = await whatsAppService.sendReply(senderJid, generatedReply);
+            if (sent.ok) {
+              autoReplyText = generatedReply;
+              vipReplyCooldown.set(senderJid, now);
+              console.log(`   ✉️ Auto-reply VIP terkirim ke ${senderName} (cooldown ${config.preferences.vipCooldownMinutes}m dimulai).`);
+            }
+          }
+        } else if (now - lastReplyAt < cooldownMs) {
+          console.log(`   ⏳ Auto-reply VIP untuk ${senderName} sedang cooldown, hanya diteruskan ke Telegram.`);
+        }
+
+        await telegramService.sendVipEmergencyAlert(senderName, messageText, vipAnalysis, autoReplyText);
 
         if (vipAnalysis?.deadline) {
           const newTask = taskStore.addTask({
@@ -108,10 +166,18 @@ async function main() {
         console.log('   ✅ Alert Darurat VIP terkirim ke Telegram!');
       } catch (err) {
         console.error('[VIP Pipeline] Error:', err);
-        // Tetap kirim pesan mentah agar tidak pernah terlewat
         await telegramService.sendVipEmergencyAlert(senderName, messageText, null);
       }
       return;
+    }
+
+    // Cek Deteksi @Mention / Nama Panggilan Khusus di Grup
+    if (isMentioned) {
+      if (quietQueue.isQuietHours()) {
+        quietQueue.enqueue(`🙋 Mention di [${groupName}]`, `Oleh ${senderName}: "${messageText.slice(0, 120)}"`);
+      } else {
+        await telegramService.sendMentionAlert(groupName, senderName, messageText);
+      }
     }
 
     // MODE B & C: GRUP RANGKUMAN (Rangkum+Info atau Rangkum Saja)
@@ -119,9 +185,14 @@ async function main() {
       const count = summaryBuffer.addMessage(groupName, senderName, messageText, timestamp);
       console.log(`   📝 Ditampung ke buffer rangkuman (${count}/${AUTO_SUMMARIZE_THRESHOLD} pesan)`);
       if (count >= AUTO_SUMMARIZE_THRESHOLD) {
-        await summarizeGroupAndSend(groupName);
+        if (quietQueue.isQuietHours()) {
+          const msgs = summaryBuffer.getAndClear(groupName);
+          const summary = await geminiService.summarizeGroupChat(groupName, msgs);
+          if (summary) quietQueue.enqueue(`📰 Rangkuman [${groupName}]`, summary);
+        } else {
+          await summarizeGroupAndSend(groupName);
+        }
       }
-      // Jika mode SUMMARY_ONLY_GROUP (seperti BagiProject), cukup rangkum harian/berkala tanpa alert satuan
       if (mode === 'SUMMARY_ONLY_GROUP') {
         return;
       }
@@ -180,10 +251,18 @@ async function main() {
         }
       }
 
-      // Send Alert to Telegram
-      console.log('   🚀 Mengirim notifikasi ke Telegram...');
-      await telegramService.sendTaskAlert(newTask, calendarLink);
-      console.log('   ✅ Berhasil dikirim ke Telegram!\n');
+      // Send Alert to Telegram (tahan jika sedang Jam Tidur 23:00-06:00)
+      if (quietQueue.isQuietHours()) {
+        console.log('   🌙 Sedang Jam Tidur, notifikasi ditahan sampai jam 06:00 pagi.');
+        quietQueue.enqueue(
+          `[${newTask.groupName}] ${newTask.title}`,
+          `${newTask.summary} (Aksi: ${newTask.actionRequired})`
+        );
+      } else {
+        console.log('   🚀 Mengirim notifikasi ke Telegram...');
+        await telegramService.sendTaskAlert(newTask, calendarLink);
+        console.log('   ✅ Berhasil dikirim ke Telegram!\n');
+      }
     } catch (err) {
       console.error('[Pipeline] Error processing message:', err);
     }

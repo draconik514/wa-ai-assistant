@@ -43,6 +43,16 @@ export const config = {
   },
   cron: {
     dailyReminder: process.env.DAILY_REMINDER_CRON || '0 7 * * *',
+    timezone: process.env.TIMEZONE || 'Asia/Makassar',
+  },
+  preferences: {
+    nicknames: (process.env.MY_NICKNAMES || 'Abi,Draconik,Bi')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+    quietStart: parseInt(process.env.QUIET_HOURS_START || '23', 10),
+    quietEnd: parseInt(process.env.QUIET_HOURS_END || '6', 10),
+    vipCooldownMinutes: parseInt(process.env.VIP_COOLDOWN_MINUTES || '30', 10),
   },
 };
 

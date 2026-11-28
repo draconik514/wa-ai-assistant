@@ -10,6 +10,7 @@ import qrcode from 'qrcode-terminal';
 import pino from 'pino';
 import path from 'path';
 import { Boom } from '@hapi/boom';
+import { config } from '../config/env.js';
 import { MatchMode, targetStore } from '../storage/targetStore.js';
 import { geminiService } from './gemini.js';
 
@@ -19,6 +20,7 @@ export type OnMessageHandler = (data: {
   senderJid: string;
   groupName: string;
   isGroup: boolean;
+  isMentioned: boolean;
   mode: MatchMode;
   timestamp: Date;
 }) => Promise<void>;
@@ -26,6 +28,8 @@ export type OnMessageHandler = (data: {
 export class WhatsAppService {
   private sock: WASocket | null = null;
   private groupNameCache = new Map<string, string>();
+  private contactJidCache = new Map<string, string>();
+  private savedContactNames = new Map<string, string>();
   private onMessageCallback: OnMessageHandler | null = null;
   private isConnecting = false;
 
@@ -85,6 +89,26 @@ export class WhatsAppService {
       }
     });
 
+    const saveContacts = (contacts: any[]) => {
+      for (const c of contacts) {
+        const displayName = c.name || c.verifiedName || c.notify;
+        if (!displayName) continue;
+        if (c.id) {
+          this.savedContactNames.set(c.id, displayName);
+          this.contactJidCache.set(displayName.toLowerCase(), c.id);
+        }
+        if (c.lid) {
+          this.savedContactNames.set(c.lid, displayName);
+        }
+        if (c.phoneNumber) {
+          this.savedContactNames.set(c.phoneNumber, displayName);
+        }
+      }
+    };
+
+    sock.ev.on('contacts.upsert', saveContacts);
+    sock.ev.on('contacts.update', saveContacts);
+
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify') return;
 
@@ -106,7 +130,19 @@ export class WhatsAppService {
       groupName = await this.getGroupName(remoteJid);
     }
 
-    const senderName = msg.pushName || (msg.key.participant || remoteJid).split('@')[0];
+    const altJid: string = (msg.key as any).remoteJidAlt || '';
+    const participantJid: string = msg.key.participant || '';
+    const savedName =
+      this.savedContactNames.get(remoteJid) ||
+      (altJid ? this.savedContactNames.get(altJid) : undefined) ||
+      (participantJid ? this.savedContactNames.get(participantJid) : undefined);
+
+    const senderName =
+      savedName ||
+      msg.pushName ||
+      (participantJid || altJid || remoteJid).split('@')[0];
+
+    const combinedJid = altJid ? `${remoteJid},${altJid}` : remoteJid;
     const timestamp = msg.messageTimestamp
       ? new Date(Number(msg.messageTimestamp) * 1000)
       : new Date();
@@ -115,11 +151,14 @@ export class WhatsAppService {
     const filterCheck = targetStore.isAllowed({
       groupName,
       senderName,
-      senderJid: remoteJid,
+      senderJid: combinedJid,
       isGroup,
     });
 
     if (!filterCheck.allowed) {
+      if (!isGroup) {
+        console.log(`⏭️ [Skip DM] "${senderName}" (${combinedJid}) tidak ada di daftar VIP/Chat.`);
+      }
       return;
     }
 
@@ -131,6 +170,14 @@ export class WhatsAppService {
 
     if (!text || text.trim().length === 0) return;
 
+    // Simpan mapping nama -> JID agar perintah /balas atau auto-reply VIP selalu punya JID tujuan
+    if (!isGroup) {
+      this.contactJidCache.set(senderName.toLowerCase(), remoteJid);
+    } else {
+      this.contactJidCache.set(groupName.toLowerCase(), remoteJid);
+    }
+
+    const mentioned = isGroup ? this.checkIsMentioned(msg, text) : false;
     console.log(`\n🎯 [Target Diterima: ${filterCheck.matchedReason}]`);
 
     if (this.onMessageCallback) {
@@ -141,12 +188,77 @@ export class WhatsAppService {
           senderJid: remoteJid,
           groupName,
           isGroup,
+          isMentioned: mentioned,
           mode: filterCheck.mode,
           timestamp,
         });
       } catch (err) {
         console.error('[WhatsApp] Error in message handler callback:', err);
       }
+    }
+  }
+
+  private checkIsMentioned(msg: WAMessage, text: string): boolean {
+    const contextInfo =
+      msg.message?.extendedTextMessage?.contextInfo ||
+      msg.message?.imageMessage?.contextInfo ||
+      msg.message?.videoMessage?.contextInfo;
+
+    const mentionedJids = contextInfo?.mentionedJid || [];
+    // Abaikan tag massal seperti @all (biasanya > 5 orang sekaligus)
+    if (mentionedJids.length > 0 && mentionedJids.length <= 5 && this.sock?.user?.id) {
+      const myNumber = this.sock.user.id.split(':')[0].split('@')[0];
+      if (mentionedJids.some((jid) => jid.includes(myNumber))) {
+        return true;
+      }
+    }
+
+    // Cek panggilan nama spesifik user (Abi, Draconik, Bi)
+    const lowerText = text.toLowerCase();
+    return config.preferences.nicknames.some((nick) => {
+      const escaped = nick.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(lowerText);
+    });
+  }
+
+  public async sendReply(targetNameOrJid: string, text: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.sock) {
+      return { ok: false, error: 'Bot WhatsApp belum terhubung.' };
+    }
+
+    let targetJid = '';
+    const clean = targetNameOrJid.trim().toLowerCase();
+
+    if (clean.includes('@')) {
+      targetJid = targetNameOrJid.trim();
+    } else if (/^\d{8,15}$/.test(clean.replace(/[^0-9]/g, ''))) {
+      targetJid = `${clean.replace(/[^0-9]/g, '')}@s.whatsapp.net`;
+    } else {
+      for (const [cachedName, jid] of this.contactJidCache.entries()) {
+        if (cachedName.includes(clean)) {
+          targetJid = jid;
+          break;
+        }
+      }
+    }
+
+    if (!targetJid) {
+      return {
+        ok: false,
+        error: `JID untuk "${targetNameOrJid}" belum dikenal (tunggu dia chat sekali atau gunakan nomor 628...).`,
+      };
+    }
+
+    try {
+      // Simulasikan mengetik alami agar tidak terdeteksi sebagai bot instan
+      await this.sock.sendPresenceUpdate('composing', targetJid);
+      await new Promise((r) => setTimeout(r, 2000));
+      await this.sock.sendMessage(targetJid, { text });
+      await this.sock.sendPresenceUpdate('paused', targetJid);
+      return { ok: true };
+    } catch (err: any) {
+      console.error('[WhatsApp] Gagal kirim pesan WA:', err);
+      return { ok: false, error: err?.message || 'Gagal mengirim pesan' };
     }
   }
 
