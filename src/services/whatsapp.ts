@@ -25,12 +25,25 @@ export type OnMessageHandler = (data: {
   timestamp: Date;
 }) => Promise<void>;
 
+export type OnDeletedHandler = (data: {
+  originalText: string;
+  senderName: string;
+  groupName: string;
+  isGroup: boolean;
+  mode: MatchMode;
+}) => Promise<void>;
+
 export class WhatsAppService {
   private sock: WASocket | null = null;
   private groupNameCache = new Map<string, string>();
   private contactJidCache = new Map<string, string>();
   private savedContactNames = new Map<string, string>();
+  private messageCache = new Map<
+    string,
+    { text: string; senderName: string; groupName: string; isGroup: boolean; mode: MatchMode }
+  >();
   private onMessageCallback: OnMessageHandler | null = null;
+  private onDeletedCallback: OnDeletedHandler | null = null;
   private isConnecting = false;
   private connected = false;
 
@@ -40,6 +53,10 @@ export class WhatsAppService {
 
   public setMessageHandler(handler: OnMessageHandler) {
     this.onMessageCallback = handler;
+  }
+
+  public setDeletedHandler(handler: OnDeletedHandler) {
+    this.onDeletedCallback = handler;
   }
 
   public async start(): Promise<void> {
@@ -122,9 +139,40 @@ export class WhatsAppService {
       if (type !== 'notify') return;
 
       for (const msg of messages) {
+        const proto = msg.message?.protocolMessage;
+        if (proto && (proto.type === 0 || proto.type === 14) && proto.key?.id) {
+          await this.handleRevokedMessage(proto.key.id);
+          continue;
+        }
         await this.processIncomingMessage(msg);
       }
     });
+
+    sock.ev.on('messages.update', async (updates) => {
+      for (const u of updates) {
+        const stub = (u.update as any)?.messageStubType;
+        if ((stub === 1 || (u.update as any)?.message === null) && u.key?.id) {
+          await this.handleRevokedMessage(u.key.id);
+        }
+      }
+    });
+  }
+
+  private async handleRevokedMessage(msgId: string) {
+    const cached = this.messageCache.get(msgId);
+    if (!cached) return;
+    this.messageCache.delete(msgId);
+
+    console.log(`🗑️ [Anti-Delete] Pesan dihapus di [${cached.groupName}] oleh ${cached.senderName}`);
+    if (this.onDeletedCallback) {
+      await this.onDeletedCallback({
+        originalText: cached.text,
+        senderName: cached.senderName,
+        groupName: cached.groupName,
+        isGroup: cached.isGroup,
+        mode: cached.mode,
+      }).catch((err) => console.error('[Anti-Delete] Callback error:', err));
+    }
   }
 
   private async processIncomingMessage(msg: WAMessage): Promise<void> {
@@ -178,6 +226,21 @@ export class WhatsAppService {
     }
 
     if (!text || text.trim().length === 0) return;
+
+    // Cache isi pesan di RAM untuk fitur Anti-Hapus Pesan (maksimal 500 pesan terbaru)
+    if (msg.key.id) {
+      this.messageCache.set(msg.key.id, {
+        text,
+        senderName,
+        groupName,
+        isGroup,
+        mode: filterCheck.mode,
+      });
+      if (this.messageCache.size > 500) {
+        const oldestKey = this.messageCache.keys().next().value;
+        if (oldestKey) this.messageCache.delete(oldestKey);
+      }
+    }
 
     // Simpan mapping nama -> JID agar perintah /balas atau auto-reply VIP selalu punya JID tujuan
     if (!isGroup) {

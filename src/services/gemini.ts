@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { config } from '../config/env.js';
 import { BufferedMessage, RecentHistoryItem } from '../storage/summaryBuffer.js';
 import { TaskItem } from '../storage/taskStore.js';
+import { LinkCategory } from '../storage/linkStore.js';
 
 export interface VipAnalysis {
   category: 'DARURAT_MINTA_TOLONG' | 'KHAWATIR_PANGGILAN' | 'TUGAS_KULIAH' | 'CHAT_BIASA';
@@ -492,6 +493,60 @@ Berikan output JSON valid:
       console.error('[AI] Error summarizing VIP batch:', err);
       return null;
     }
+  }
+
+  /**
+   * Menamai dan mengkategorikan URL untuk fitur Link Vault berdasarkan konteks pesan WA
+   */
+  public async labelLink(
+    url: string,
+    messageText: string,
+    groupName: string
+  ): Promise<{ label: string; category: LinkCategory }> {
+    const fallbackCategory: LinkCategory = url.includes('drive.google') || url.includes('onedrive')
+      ? 'DRIVE'
+      : url.includes('zoom.us') || url.includes('meet.google')
+      ? 'MEETING'
+      : url.includes('forms.gle') || url.includes('docs.google.com/forms')
+      ? 'FORM'
+      : 'LAINNYA';
+
+    const prompt = `
+Berikan judul singkat yang rapi (maksimal 7 kata) dan kategori untuk tautan (URL) yang dikirim di grup WhatsApp "${groupName}" ini.
+
+URL: ${url}
+Konteks Pesan:
+"""
+${messageText.slice(0, 400)}
+"""
+
+Pilih kategori salah satu: "DRIVE" | "MEETING" | "FORM" | "KAMPUS" | "LAINNYA"
+Kembalikan JSON valid saja:
+{
+  "label": "Judul singkat rapi (misal: Link Presensi Jarkom Pertemuan 7)",
+  "category": "..."
+}
+`;
+
+    try {
+      const text = await this.callAI(prompt, true, 0.1);
+      if (text) {
+        const parsed = JSON.parse(this.cleanJson(text)) as { label?: string; category?: LinkCategory };
+        if (parsed.label) {
+          return {
+            label: parsed.label,
+            category: parsed.category || fallbackCategory,
+          };
+        }
+      }
+    } catch {
+      // Gunakan fallback jika AI sedang sibuk
+    }
+
+    return {
+      label: `Link dari ${groupName}`,
+      category: fallbackCategory,
+    };
   }
 }
 

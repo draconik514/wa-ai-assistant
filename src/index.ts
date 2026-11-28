@@ -7,8 +7,10 @@ import { geminiService } from './services/gemini.js';
 import { telegramService } from './services/telegram.js';
 import { calendarService } from './services/calendar.js';
 import { whatsAppService } from './services/whatsapp.js';
+import { dashboardService } from './services/dashboard.js';
 import { taskStore } from './storage/taskStore.js';
 import { targetStore } from './storage/targetStore.js';
+import { linkStore } from './storage/linkStore.js';
 import { AUTO_SUMMARIZE_THRESHOLD, BufferedMessage, summaryBuffer } from './storage/summaryBuffer.js';
 import { quietQueue } from './storage/quietQueue.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
@@ -82,6 +84,29 @@ async function flushQuietNotifications() {
   );
 }
 
+async function extractAndSaveLinks(messageText: string, groupName: string, senderName: string) {
+  const urlMatches = messageText.match(/https?:\/\/[^\s<>"{}|\\^`\[\]]+/gi);
+  if (!urlMatches || urlMatches.length === 0) return;
+
+  for (const rawUrl of urlMatches.slice(0, 3)) {
+    const cleanUrl = rawUrl.replace(/[.,);!?]+$/, '');
+    if (linkStore.hasUrl(cleanUrl)) continue;
+    try {
+      const { label, category } = await geminiService.labelLink(cleanUrl, messageText, groupName);
+      linkStore.addLink({
+        url: cleanUrl,
+        label,
+        category,
+        groupName,
+        sender: senderName,
+      });
+      console.log(`🔗 [Link Vault] Tersimpan: [${category}] ${label} -> ${cleanUrl}`);
+    } catch (err) {
+      console.error('[Link Vault] Error saving link:', err);
+    }
+  }
+}
+
 async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
   const msgs = summaryBuffer.getAndClear(groupName);
   if (msgs.length === 0) return false;
@@ -135,8 +160,12 @@ async function main() {
     return;
   }
 
-  // 1. Initialize Cron Schedulers & Telegram Command Listener
+  // 1. Initialize Cron Schedulers, Web Dashboard & Telegram Command Listener
   initDailyReminderJob();
+  dashboardService.start(
+    whatsAppService.isConnected.bind(whatsAppService),
+    flushAllSummaries
+  );
   telegramService.startCommandListener(
     flushAllSummaries,
     whatsAppService.sendReply.bind(whatsAppService),
@@ -172,6 +201,9 @@ async function main() {
 
     // Simpan riwayat singkat di RAM untuk fitur /tanya
     summaryBuffer.recordHistory(groupName, senderName, messageText, timestamp);
+
+    // Simpan otomatis tautan (Drive, Zoom, GMeet, Form) ke Link Vault
+    extractAndSaveLinks(messageText, groupName, senderName).catch(() => {});
 
     // MODE A: VIP DARURAT (Tiwi & Bunda) — Rangkum per 5 menit + Pauseable + Auto-reply 5 menit
     if (mode === 'VIP_EMERGENCY') {
@@ -329,7 +361,16 @@ async function main() {
     }
   });
 
-  // 3. Start WhatsApp Client
+  // 3. Set Up Anti-Delete Tracker (tangkap pesan yang dihapus pengirim)
+  whatsAppService.setDeletedHandler(async ({ originalText, senderName, groupName, mode }) => {
+    if (mode !== 'VIP_EMERGENCY' && quietQueue.isQuietHours()) {
+      quietQueue.enqueue(`🗑️ Pesan Dihapus [${groupName}]`, `Oleh ${senderName}: "${originalText.slice(0, 120)}"`);
+      return;
+    }
+    await telegramService.sendDeletedMessageAlert(groupName, senderName, originalText);
+  });
+
+  // 4. Start WhatsApp Client
   console.log('[System] Menghubungkan ke WhatsApp Service...');
   await whatsAppService.start();
 }

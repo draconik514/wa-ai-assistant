@@ -5,3 +5,4 @@ auth_info_baileys/
 *.log
 credentials/service-account.json
 data/tasks.json
+data/links.json

@@ -1,6 +1,7 @@
 import { config } from '../config/env.js';
 import { TaskItem, taskStore } from '../storage/taskStore.js';
 import { targetStore } from '../storage/targetStore.js';
+import { linkStore } from '../storage/linkStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
 import { geminiService, VipAnalysis } from './gemini.js';
@@ -288,6 +289,24 @@ ${taskListStr}
     return this.sendMessage(msg, 'HTML');
   }
 
+  public async sendDeletedMessageAlert(
+    groupName: string,
+    senderName: string,
+    originalText: string
+  ): Promise<boolean> {
+    const msg = `
+🗑️ <b>PESAN DIHAPUS (ANTI-DELETE)</b>
+
+🏢 <b>Asal Chat/Grup:</b> ${this.escapeHtml(groupName)}
+👤 <b>Pengirim:</b> ${this.escapeHtml(senderName)}
+
+💬 <b>Isi Pesan Sebelum Dihapus:</b>
+<blockquote>${this.escapeHtml(originalText.slice(0, 600))}${originalText.length > 600 ? '...' : ''}</blockquote>
+    `.trim();
+
+    return this.sendMessage(msg, 'HTML');
+  }
+
   public async sendGroupSummary(
     groupName: string,
     summaryText: string,
@@ -348,6 +367,7 @@ ${this.escapeHtml(summaryText)}
         { command: 'pause', description: 'Jeda notif VIP saat lagi chattan (/pause atau /pause Tiwi)' },
         { command: 'resume', description: 'Nyalakan lagi notif VIP setelah selesai (/resume)' },
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
+        { command: 'link', description: 'Lihat / cari link penting tersimpan (/link zoom)' },
         { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
         { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
         { command: 'balas', description: 'Balas WA dari Telegram (/balas Nama Pesan)' },
@@ -401,6 +421,7 @@ Kelola semua grup & kontak langsung dari Telegram:
 
 📰 <b>AKSI & TUGAS:</b>
 /tugas — Lihat semua deadline aktif
+/link <i>[kata kunci]</i> — Cari link Drive/Zoom/Form yang tersimpan
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
@@ -496,6 +517,32 @@ Kelola semua grup & kontak langsung dari Telegram:
       } else {
         await this.sendMessage(`❌ Gagal membalas ke <b>${this.escapeHtml(targetName)}</b>: ${this.escapeHtml(res.error || 'Error')}`, 'HTML');
       }
+      return;
+    }
+
+    if (cmd === '/link') {
+      const results = linkStore.search(arg).slice(0, 15);
+      if (results.length === 0) {
+        await this.sendMessage(
+          arg
+            ? `🔍 Tidak ada link yang cocok dengan "<b>${this.escapeHtml(arg)}</b>".`
+            : '🔗 <b>Link Vault masih kosong.</b> Belum ada link penting yang tersimpan.',
+          'HTML'
+        );
+        return;
+      }
+
+      const lines = results
+        .map(
+          (l, i) =>
+            `<b>${i + 1}.</b> [<code>${l.category}</code>] <b>${this.escapeHtml(l.label)}</b>\n   🏢 ${this.escapeHtml(l.groupName)} | 👤 ${this.escapeHtml(l.sender)}\n   🔗 ${this.escapeHtml(l.url)}`
+        )
+        .join('\n\n');
+
+      await this.sendMessage(
+        `🔗 <b>LINK VAULT (${results.length} Link${arg ? ` untuk "${this.escapeHtml(arg)}"` : ' Terbaru'})</b>\n\n${lines}`,
+        'HTML'
+      );
       return;
     }
 

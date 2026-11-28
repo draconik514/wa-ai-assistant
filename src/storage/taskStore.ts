@@ -117,6 +117,16 @@ export class TaskStore {
     return this.tasks[idx];
   }
 
+  public deleteTask(id: string): boolean {
+    const before = this.tasks.length;
+    this.tasks = this.tasks.filter((t) => t.id !== id);
+    if (this.tasks.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
   public isDuplicate(summary: string, deadlineIso: string | null): boolean {
     return this.tasks.some((t) => {
       const sameSummary = t.summary.toLowerCase() === summary.toLowerCase();

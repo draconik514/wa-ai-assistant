@@ -55,6 +55,10 @@ export const config = {
     vipCooldownMinutes: parseInt(process.env.VIP_COOLDOWN_MINUTES || '5', 10),
     vipBatchMinutes: parseInt(process.env.VIP_BATCH_MINUTES || '5', 10),
   },
+  dashboard: {
+    port: parseInt(process.env.DASHBOARD_PORT || '3000', 10),
+    password: process.env.DASHBOARD_PASSWORD || 'AbiWA2026!',
+  },
 };
 
 const isConfigured = (v: string) => !!v && !v.startsWith('your_') && !v.includes('_here');

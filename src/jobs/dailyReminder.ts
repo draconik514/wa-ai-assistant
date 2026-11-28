@@ -18,6 +18,50 @@ export function runDailyReminder() {
 }
 
 /**
+ * Laporan Mingguan (Weekly Digest) setiap hari Minggu pukul 20:00
+ */
+export async function runWeeklyDigest() {
+  console.log('[Scheduler] Running weekly digest job...');
+  const allTasks = taskStore.getAll();
+  const oneWeekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+  const doneThisWeek = allTasks.filter(
+    (t) => t.status === 'DONE' && new Date(t.detectedAt).getTime() >= oneWeekAgo
+  );
+  const upcomingNextWeek = taskStore.getUpcomingDeadlines(7);
+  const activeNoDeadline = taskStore.getActivePending().filter((t) => !t.deadlineIso);
+
+  const upcomingLines =
+    upcomingNextWeek.length > 0
+      ? upcomingNextWeek
+          .map((t, i) => {
+            const dl = new Date(t.deadlineIso!).toLocaleString('id-ID', {
+              weekday: 'short',
+              day: 'numeric',
+              month: 'short',
+              hour: '2-digit',
+              minute: '2-digit',
+            });
+            return `${i + 1}. <b>${t.title}</b> (${dl}) — <i>${t.groupName}</i>`;
+          })
+          .join('\n')
+      : '<i>Tidak ada deadline terjadwal minggu depan.</i>';
+
+  const msg = `
+📊 <b>WEEKLY DIGEST — REKAP MINGGUAN</b>
+
+✅ <b>Tugas Selesai Minggu Ini:</b> <b>${doneThisWeek.length}</b> tugas
+📌 <b>Tugas Aktif Tanpa Deadline:</b> <b>${activeNoDeadline.length}</b> tugas
+📅 <b>Jadwal & Deadline Minggu Depan (${upcomingNextWeek.length}):</b>
+${upcomingLines}
+
+💪 <i>Siapkan energi untuk minggu baru besok pagi!</i>
+  `.trim();
+
+  await telegramService.sendMessage(msg, 'HTML');
+}
+
+/**
  * Fitur 5: Cek setiap 10 menit apakah ada jadwal meeting / ketemu / deadline dalam 1 jam ke depan
  */
 export async function checkUpcomingH1Hour() {
@@ -55,11 +99,17 @@ export async function checkUpcomingH1Hour() {
 
 export function initDailyReminderJob() {
   const cronExpr = config.cron.dailyReminder;
-  console.log(`[Scheduler] Daily reminder scheduled: "${cronExpr}" & H-1 Hour check every 10 mins`);
+  const tzOpt = { timezone: config.cron.timezone };
+  console.log(`[Scheduler] Daily: "${cronExpr}", Weekly: Sunday 20:00 (${config.cron.timezone}), H-1h: every 10m`);
 
   cron.schedule(cronExpr, () => {
     runDailyReminder();
-  });
+  }, tzOpt);
+
+  // Laporan mingguan setiap Minggu jam 20:00
+  cron.schedule('0 20 * * 0', () => {
+    runWeeklyDigest().catch((err) => console.error('[Scheduler] Weekly digest error:', err));
+  }, tzOpt);
 
   // Cek pengingat H-1 jam setiap 10 menit
   cron.schedule('*/10 * * * *', () => {
