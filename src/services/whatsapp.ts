@@ -10,7 +10,7 @@ import pino from 'pino';
 import path from 'path';
 import { Boom } from '@hapi/boom';
 import { config } from '../config/env.js';
-import { targetStore } from '../storage/targetStore.js';
+import { MatchMode, targetStore } from '../storage/targetStore.js';
 
 export type OnMessageHandler = (data: {
   messageText: string;
@@ -18,6 +18,7 @@ export type OnMessageHandler = (data: {
   senderJid: string;
   groupName: string;
   isGroup: boolean;
+  mode: MatchMode;
   timestamp: Date;
 }) => Promise<void>;
 
@@ -93,6 +94,7 @@ export class WhatsAppService {
   }
 
   private async processIncomingMessage(msg: WAMessage): Promise<void> {
+    if (msg.key.fromMe) return;
     const remoteJid = msg.key.remoteJid;
     if (!remoteJid || remoteJid === 'status@broadcast') return;
 
@@ -134,6 +136,7 @@ export class WhatsAppService {
           senderJid: remoteJid,
           groupName,
           isGroup,
+          mode: filterCheck.mode,
           timestamp,
         });
       } catch (err) {

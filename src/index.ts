@@ -4,7 +4,30 @@ import { telegramService } from './services/telegram.js';
 import { calendarService } from './services/calendar.js';
 import { whatsAppService } from './services/whatsapp.js';
 import { taskStore } from './storage/taskStore.js';
+import { AUTO_SUMMARIZE_THRESHOLD, summaryBuffer } from './storage/summaryBuffer.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
+
+async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
+  const msgs = summaryBuffer.getAndClear(groupName);
+  if (msgs.length === 0) return false;
+
+  console.log(`📰 [Summary] Merangkum ${msgs.length} pesan dari grup "${groupName}"...`);
+  const summary = await geminiService.summarizeGroupChat(groupName, msgs);
+  if (!summary) return false;
+
+  await telegramService.sendGroupSummary(groupName, summary, msgs.length);
+  return true;
+}
+
+async function flushAllSummaries(): Promise<number> {
+  const groups = summaryBuffer.getGroupsWithPendingMessages();
+  let count = 0;
+  for (const g of groups) {
+    const ok = await summarizeGroupAndSend(g);
+    if (ok) count++;
+  }
+  return count;
+}
 
 async function main() {
   console.log('====================================================');
@@ -32,17 +55,62 @@ async function main() {
     return;
   }
 
-  // 1. Initialize Cron Schedulers
+  // 1. Initialize Cron Schedulers & Telegram Command Listener
   initDailyReminderJob();
+  telegramService.startCommandListener(flushAllSummaries);
 
   // 2. Set Up WhatsApp Listener
   whatsAppService.setMessageHandler(async (data) => {
-    const { messageText, senderName, groupName, timestamp } = data;
+    const { messageText, senderName, groupName, mode, timestamp } = data;
 
-    console.log(`\n📩 [WA Ingest] Pesan baru dari [${groupName}] ${senderName}:`);
+    console.log(`\n📩 [WA Ingest] [${mode}] dari [${groupName}] ${senderName}:`);
     console.log(`   "${messageText.replace(/\n/g, ' ').slice(0, 100)}..."`);
 
-    // Analyze with Gemini AI
+    // MODE A: VIP DARURAT TINGKAT DEWA (contoh: Tiwi)
+    if (mode === 'VIP_EMERGENCY') {
+      try {
+        console.log('🚨 [VIP EMERGENCY] Pesan dari kontak VIP! Memproses mode darurat...');
+        const vipAnalysis = await geminiService.analyzeVipMessage(messageText, {
+          senderName,
+          timestamp,
+        });
+
+        await telegramService.sendVipEmergencyAlert(senderName, messageText, vipAnalysis);
+
+        if (vipAnalysis?.deadline) {
+          const newTask = taskStore.addTask({
+            type: 'TUGAS_KULIAH',
+            title: `[VIP ${senderName}] ${vipAnalysis.category}`,
+            summary: vipAnalysis.summary,
+            actionRequired: vipAnalysis.action_required,
+            deadlineIso: vipAnalysis.deadline,
+            locationOrLink: null,
+            urgency: 'CRITICAL',
+            groupName: `VIP: ${senderName}`,
+            sender: senderName,
+            messageSnippet: messageText,
+          });
+          await calendarService.createDeadlineEvent(newTask);
+        }
+        console.log('   ✅ Alert Darurat VIP terkirim ke Telegram!');
+      } catch (err) {
+        console.error('[VIP Pipeline] Error:', err);
+        // Tetap kirim pesan mentah agar tidak pernah terlewat
+        await telegramService.sendVipEmergencyAlert(senderName, messageText, null);
+      }
+      return;
+    }
+
+    // MODE B: GRUP RANGKUMAN -> tampung ke buffer untuk rangkuman berkala
+    if (mode === 'SUMMARY_GROUP') {
+      const count = summaryBuffer.addMessage(groupName, senderName, messageText, timestamp);
+      console.log(`   📝 Ditampung ke buffer rangkuman (${count}/${AUTO_SUMMARIZE_THRESHOLD} pesan)`);
+      if (count >= AUTO_SUMMARIZE_THRESHOLD) {
+        await summarizeGroupAndSend(groupName);
+      }
+    }
+
+    // MODE B & C & D: Analisa Info Penting / Tugas / Ajakan Meeting / Jadwal Mendadak
     try {
       const extracted = await geminiService.analyzeMessage(messageText, {
         groupName,
@@ -51,7 +119,6 @@ async function main() {
       });
 
       if (!extracted || !extracted.is_actionable) {
-        // Not an actionable task
         return;
       }
 

@@ -1,5 +1,13 @@
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../config/env.js';
+import { BufferedMessage } from '../storage/summaryBuffer.js';
+
+export interface VipAnalysis {
+  category: 'DARURAT_MINTA_TOLONG' | 'KHAWATIR_PANGGILAN' | 'TUGAS_KULIAH' | 'CHAT_BIASA';
+  summary: string;
+  action_required: string;
+  deadline: string | null;
+}
 
 export interface ExtractedTask {
   is_actionable: boolean;
@@ -103,6 +111,103 @@ Kembalikan HANYA format JSON valid tanpa tanda blok markdown atau penjelasan lai
       return parsed;
     } catch (err) {
       console.error('[Gemini] Error analyzing message:', err);
+      return null;
+    }
+  }
+
+  public async analyzeVipMessage(
+    messageText: string,
+    context: { senderName: string; timestamp: Date }
+  ): Promise<VipAnalysis | null> {
+    if (!this.ai) return null;
+
+    const prompt = `
+Anda adalah asisten pribadi darurat yang menganalisis pesan WhatsApp dari kontak VIP kesayangan ("${context.senderName}").
+Waktu saat ini: ${context.timestamp.toISOString()}
+
+Pesan:
+"""
+${messageText}
+"""
+
+Tugas Anda:
+Klasifikasikan maksud pesan ini ke dalam salah satu kategori:
+- "DARURAT_MINTA_TOLONG": Meminta bantuan, keadaan darurat, atau sangat mendesak.
+- "KHAWATIR_PANGGILAN": Memanggil dengan nada khawatir/mencari/menuntut perhatian (contoh: "abiii!", "sayang?", "kok ga bales", "dimana?").
+- "TUGAS_KULIAH": Meminta bantuan mengerjakan tugas kuliah, makalah, kuis, atau deadline akademik.
+- "CHAT_BIASA": Chat biasa/kasih sayang/obrolan harian.
+
+Berikan output JSON valid:
+{
+  "category": "...",
+  "summary": "Ringkasan singkat isi pesan & emosinya (maksimal 2 kalimat)",
+  "action_required": "Apa yang sebaiknya segera dilakukan sekarang",
+  "deadline": "Format ISO 8601 jika ada deadline tugas, atau null"
+}
+`;
+
+    try {
+      const response = await this.ai.models.generateContent({
+        model: config.gemini.model,
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          temperature: 0.1,
+        },
+      });
+      const text = response.text?.trim() || '';
+      if (!text) return null;
+      const cleaned = text.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+      return JSON.parse(cleaned) as VipAnalysis;
+    } catch (err) {
+      console.error('[Gemini] Error analyzing VIP message:', err);
+      return null;
+    }
+  }
+
+  public async summarizeGroupChat(
+    groupName: string,
+    messages: BufferedMessage[]
+  ): Promise<string | null> {
+    if (!this.ai || messages.length === 0) return null;
+
+    const transcript = messages
+      .map((m) => {
+        const time = m.timestamp.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+        return `[${time}] ${m.sender}: ${m.text}`;
+      })
+      .join('\n');
+
+    const prompt = `
+Rangkum percakapan grup WhatsApp "${groupName}" berikut ini agar pengguna tidak perlu membaca chat satu per satu.
+
+Transkrip Percakapan (${messages.length} pesan):
+"""
+${transcript}
+"""
+
+Buat rangkuman padat, rapi, dan mudah dibaca dalam bahasa Indonesia dengan format:
+📌 Topik Utama:
+- ...
+
+💡 Info / Keputusan Penting:
+- ... (jika tidak ada, tulis "Tidak ada")
+
+📅 Tugas / Ajakan / Jadwal:
+- ... (jika tidak ada, tulis "Tidak ada")
+
+Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja agar rapi saat dikirim ke Telegram.
+`;
+
+    try {
+      const response = await this.ai.models.generateContent({
+        model: config.gemini.model,
+        contents: prompt,
+        config: { temperature: 0.2 },
+      });
+      return response.text?.trim() || null;
+    } catch (err) {
+      console.error('[Gemini] Error summarizing group chat:', err);
       return null;
     }
   }

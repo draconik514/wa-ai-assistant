@@ -1,19 +1,23 @@
 {
-  "groups": [
-    "Teknik Informatika",
-    "Pariwisata cuyu",
-    "Login sampe wisuda 🔥🔥",
+  "vip_emergency": [
+    "Tiwi"
+  ],
+  "summary_groups": [
+    "Login sampe wisuda",
+    "SEPUTAR KEPENGURUSAN 2026",
     "BagiProject",
-    "WIND BREAKER 🌀",
-    "Alo & Family 🤪"
+    "Algomatik XI"
+  ],
+  "alert_only_groups": [
+    "Teknik Informatika",
+    "Alo & Family"
+  ],
+  "personal_chats": [
+    "ayu ratih",
+    "liaa"
   ],
   "senders_in_groups": [
     "*"
-  ],
-  "personal_chats": [
-    "Tiwi",
-    "ayu ratih",
-    "liaa🎐"
   ],
   "allow_all_personal_chats": false
 }
