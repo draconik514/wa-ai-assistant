@@ -1,3 +1,4 @@
+import cron from 'node-cron';
 import { config, validateRequiredEnv } from './config/env.js';
 import { geminiService } from './services/gemini.js';
 import { telegramService } from './services/telegram.js';
@@ -59,6 +60,12 @@ async function main() {
   initDailyReminderJob();
   telegramService.startCommandListener(flushAllSummaries);
 
+  // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
+  cron.schedule('0 21 * * *', () => {
+    console.log('[Scheduler] Menjalankan rangkuman harian otomatis jam 21:00...');
+    flushAllSummaries().catch((err) => console.error('[Scheduler] Summary flush error:', err));
+  });
+
   // 2. Set Up WhatsApp Listener
   whatsAppService.setMessageHandler(async (data) => {
     const { messageText, senderName, groupName, mode, timestamp } = data;
@@ -101,12 +108,16 @@ async function main() {
       return;
     }
 
-    // MODE B: GRUP RANGKUMAN -> tampung ke buffer untuk rangkuman berkala
-    if (mode === 'SUMMARY_GROUP') {
+    // MODE B & C: GRUP RANGKUMAN (Rangkum+Info atau Rangkum Saja)
+    if (mode === 'SUMMARY_GROUP' || mode === 'SUMMARY_ONLY_GROUP') {
       const count = summaryBuffer.addMessage(groupName, senderName, messageText, timestamp);
       console.log(`   📝 Ditampung ke buffer rangkuman (${count}/${AUTO_SUMMARIZE_THRESHOLD} pesan)`);
       if (count >= AUTO_SUMMARIZE_THRESHOLD) {
         await summarizeGroupAndSend(groupName);
+      }
+      // Jika mode SUMMARY_ONLY_GROUP (seperti BagiProject), cukup rangkum harian/berkala tanpa alert satuan
+      if (mode === 'SUMMARY_ONLY_GROUP') {
+        return;
       }
     }
 

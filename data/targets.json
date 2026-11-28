@@ -1,21 +1,20 @@
 {
   "vip_emergency": [
-    "Tiwi"
+    "Tiwi",
+    "Bunda"
   ],
   "summary_groups": [
     "Login sampe wisuda",
-    "SEPUTAR KEPENGURUSAN 2026",
-    "BagiProject",
-    "Algomatik XI"
+    "SMARTIC TI A",
+    "INFORMATIKA 2024"
+  ],
+  "summary_only_groups": [
+    "BagiProject"
   ],
   "alert_only_groups": [
-    "Teknik Informatika",
-    "Alo & Family"
+    "Pariwisata cuyu"
   ],
-  "personal_chats": [
-    "ayu ratih",
-    "liaa"
-  ],
+  "personal_chats": [],
   "senders_in_groups": [
     "*"
   ],

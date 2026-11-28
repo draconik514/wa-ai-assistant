@@ -277,24 +277,29 @@ ${this.escapeHtml(summaryText)}
 
     if (cmd === '/start' || cmd === '/help') {
       await this.sendMessage(
-        `🤖 <b>PANDUAN KONTROL WA AI ASSISTANT</b>
+        `🤖 <b>PANDUAN CRUD WA AI ASSISTANT</b>
 
-Kelola grup & kontak yang dipantau langsung dari sini:
+Kelola semua grup & kontak langsung dari Telegram:
 
-📋 <b>Lihat Daftar Target:</b>
-/list — Lihat semua grup, VIP & chat pribadi
+📋 <b>READ (Lihat Daftar):</b>
+/list — Lihat seluruh target pantauan
 
-➕ <b>Tambah Target Manual:</b>
-/add_rangkum <i>Nama Grup</i> — Grup yang dirangkum + alert info penting
-/add_info <i>Nama Grup</i> — Grup info penting saja (tanpa rangkum obrolan biasa)
-/add_vip <i>Nama / Nomor</i> — Mode Darurat Tingkat Dewa
-/add_chat <i>Nama / Nomor</i> — Chat pribadi biasa
+➕ <b>CREATE (Tambah Baru):</b>
+/add_rangkum_info <i>Nama</i> — Rangkum + Info Penting
+/add_rangkum_aja <i>Nama</i> — Rangkum Harian Saja
+/add_info <i>Nama</i> — Info Penting Saja
+/add_vip <i>Nama/No</i> — VIP Darurat Tingkat Dewa
+/add_chat <i>Nama/No</i> — Chat Pribadi Biasa
 
-🗑️ <b>Hapus Target:</b>
+✏️ <b>UPDATE (Edit Nama / Pindah Mode):</b>
+/edit <i>Nama Lama -&gt; Nama Baru</i>
+/pindah <i>Nama -&gt; rangkum_info | rangkum_aja | info | vip | chat</i>
+
+🗑️ <b>DELETE (Hapus):</b>
 /hapus <i>Nama Grup / Kontak</i>
 
-📰 <b>Rangkum Sekarang:</b>
-/rangkum — Langsung rangkum chat grup yang terkumpul sekarang`,
+📰 <b>AKSI LANGSUNG:</b>
+/rangkum — Rangkum semua obrolan grup sekarang juga`,
         'HTML'
       );
       return;
@@ -309,34 +314,47 @@ Kelola grup & kontak yang dipantau langsung dari sini:
 🚨 <b>VIP Darurat Tingkat Dewa:</b>
 ${fmt(cfg.vip_emergency)}
 
-📰 <b>Grup Mode Rangkuman + Info Penting:</b>
+📰 <b>Grup Rangkum + Info Penting:</b>
 ${fmt(cfg.summary_groups)}
 
-📌 <b>Grup Mode Info Penting Saja:</b>
+📝 <b>Grup Rangkum Harian Saja:</b>
+${fmt(cfg.summary_only_groups)}
+
+📌 <b>Grup Info Penting Saja:</b>
 ${fmt(cfg.alert_only_groups)}
 
 💬 <b>Chat Pribadi Terpilih:</b>
 ${fmt(cfg.personal_chats)}
 
-🔒 <i>Semua chat lain di luar daftar di atas 100% diabaikan.</i>`,
+🔒 <i>Semua chat lain di luar daftar ini 100% diabaikan.</i>`,
         'HTML'
       );
       return;
     }
 
-    if (cmd === '/add_rangkum') {
+    if (cmd === '/add_rangkum' || cmd === '/add_rangkum_info') {
       if (!arg) {
-        await this.sendMessage('⚠️ Contoh: <code>/add_rangkum BagiProject</code>', 'HTML');
+        await this.sendMessage('⚠️ Contoh: <code>/add_rangkum_info SMARTIC TI A</code>', 'HTML');
         return;
       }
       targetStore.addSummaryGroup(arg);
-      await this.sendMessage(`✅ Grup <b>${this.escapeHtml(arg)}</b> ditambahkan ke mode <b>Rangkuman + Info Penting</b>.`, 'HTML');
+      await this.sendMessage(`✅ Grup <b>${this.escapeHtml(arg)}</b> ditambahkan ke mode <b>Rangkum + Info Penting</b>.`, 'HTML');
+      return;
+    }
+
+    if (cmd === '/add_rangkum_aja') {
+      if (!arg) {
+        await this.sendMessage('⚠️ Contoh: <code>/add_rangkum_aja BagiProject</code>', 'HTML');
+        return;
+      }
+      targetStore.addSummaryOnlyGroup(arg);
+      await this.sendMessage(`✅ Grup <b>${this.escapeHtml(arg)}</b> ditambahkan ke mode <b>Rangkum Harian Saja</b>.`, 'HTML');
       return;
     }
 
     if (cmd === '/add_info') {
       if (!arg) {
-        await this.sendMessage('⚠️ Contoh: <code>/add_info Alo & Family</code>', 'HTML');
+        await this.sendMessage('⚠️ Contoh: <code>/add_info Pariwisata cuyu</code>', 'HTML');
         return;
       }
       targetStore.addAlertGroup(arg);
@@ -346,7 +364,7 @@ ${fmt(cfg.personal_chats)}
 
     if (cmd === '/add_vip') {
       if (!arg) {
-        await this.sendMessage('⚠️ Contoh: <code>/add_vip Tiwi</code>', 'HTML');
+        await this.sendMessage('⚠️ Contoh: <code>/add_vip Bunda</code>', 'HTML');
         return;
       }
       targetStore.addVip(arg);
@@ -361,6 +379,37 @@ ${fmt(cfg.personal_chats)}
       }
       targetStore.addPersonalChat(arg);
       await this.sendMessage(`✅ Kontak <b>${this.escapeHtml(arg)}</b> ditambahkan ke <b>Chat Pribadi Terpilih</b>.`, 'HTML');
+      return;
+    }
+
+    if (cmd === '/edit') {
+      const parts = arg.split('->').map((s) => s.trim());
+      if (parts.length !== 2 || !parts[0] || !parts[1]) {
+        await this.sendMessage('⚠️ Format: <code>/edit Nama Lama -&gt; Nama Baru</code>', 'HTML');
+        return;
+      }
+      const ok = targetStore.editTarget(parts[0], parts[1]);
+      if (ok) {
+        await this.sendMessage(`✏️ Berhasil mengubah <b>${this.escapeHtml(parts[0])}</b> menjadi <b>${this.escapeHtml(parts[1])}</b>.`, 'HTML');
+      } else {
+        await this.sendMessage(`❌ <b>${this.escapeHtml(parts[0])}</b> tidak ditemukan. Ketik /list untuk cek nama persisnya.`, 'HTML');
+      }
+      return;
+    }
+
+    if (cmd === '/pindah') {
+      const parts = arg.split('->').map((s) => s.trim());
+      const validTypes = ['rangkum_info', 'rangkum_aja', 'info', 'vip', 'chat'];
+      if (parts.length !== 2 || !parts[0] || !validTypes.includes(parts[1].toLowerCase())) {
+        await this.sendMessage(
+          '⚠️ Format: <code>/pindah Nama -&gt; rangkum_info | rangkum_aja | info | vip | chat</code>\nContoh: <code>/pindah BagiProject -&gt; rangkum_info</code>',
+          'HTML'
+        );
+        return;
+      }
+      const targetType = parts[1].toLowerCase() as 'rangkum_info' | 'rangkum_aja' | 'info' | 'vip' | 'chat';
+      targetStore.moveTarget(parts[0], targetType);
+      await this.sendMessage(`🔄 <b>${this.escapeHtml(parts[0])}</b> dipindahkan ke mode <b>${targetType}</b>.`, 'HTML');
       return;
     }
 

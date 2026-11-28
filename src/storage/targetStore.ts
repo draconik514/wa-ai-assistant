@@ -4,16 +4,19 @@ import path from 'path';
 export type MatchMode =
   | 'VIP_EMERGENCY'
   | 'SUMMARY_GROUP'
+  | 'SUMMARY_ONLY_GROUP'
   | 'ALERT_ONLY_GROUP'
   | 'PERSONAL_CHAT'
   | 'IGNORED';
 
 export interface TargetConfig {
-  // Kontak darurat tingkat dewa (contoh: Tiwi) -> selalu mode urgent ke Telegram
+  // Kontak darurat tingkat dewa (Tiwi, Bunda) -> selalu mode urgent ke Telegram
   vip_emergency: string[];
-  // Grup tipe 1: Rangkum percakapan secara berkala + alert jika ada info penting
+  // Grup tipe 1: Rangkum percakapan + alert info penting seketika
   summary_groups: string[];
-  // Grup tipe 2: Tidak dirangkum, hanya kirim alert jika ada info penting/ajakan/tugas
+  // Grup tipe 2: Rangkum percakapan harian saja (tanpa alert satuan)
+  summary_only_groups: string[];
+  // Grup tipe 3: Hanya kirim alert info penting (tanpa rangkum obrolan biasa)
   alert_only_groups: string[];
   // Chat pribadi tertentu yang dipantau info pentingnya
   personal_chats: string[];
@@ -28,15 +31,11 @@ const TARGETS_FILE = path.join(DATA_DIR, 'targets.json');
 
 export class TargetStore {
   private config: TargetConfig = {
-    vip_emergency: ['Tiwi'],
-    summary_groups: [
-      'Login sampe wisuda',
-      'SEPUTAR KEPENGURUSAN 2026',
-      'BagiProject',
-      'Algomatik XI',
-    ],
-    alert_only_groups: ['Teknik Informatika', 'Alo & Family'],
-    personal_chats: ['ayu ratih', 'liaa'],
+    vip_emergency: ['Tiwi', 'Bunda'],
+    summary_groups: ['Login sampe wisuda', 'SMARTIC TI A', 'INFORMATIKA 2024'],
+    summary_only_groups: ['BagiProject'],
+    alert_only_groups: ['Pariwisata cuyu'],
+    personal_chats: [],
     senders_in_groups: ['*'],
     allow_all_personal_chats: false,
   };
@@ -53,7 +52,6 @@ export class TargetStore {
       if (fs.existsSync(TARGETS_FILE)) {
         const raw = fs.readFileSync(TARGETS_FILE, 'utf-8');
         const parsed = JSON.parse(raw);
-        // Migrasi otomatis jika masih pakai format lama ("groups")
         if (Array.isArray(parsed.groups) && !parsed.summary_groups && !parsed.alert_only_groups) {
           parsed.alert_only_groups = parsed.groups;
           delete parsed.groups;
@@ -100,7 +98,7 @@ export class TargetStore {
   }): { allowed: boolean; mode: MatchMode; matchedReason?: string } {
     const { groupName, senderName, senderJid, isGroup } = params;
 
-    // 1. Cek VIP Emergency (berlaku untuk chat pribadi dari kontak VIP seperti Tiwi)
+    // 1. Cek VIP Emergency (chat pribadi dari kontak VIP seperti Tiwi, Bunda)
     if (!isGroup) {
       const vipMatch = this.matchesAny(this.config.vip_emergency, senderName, senderJid);
       if (vipMatch) {
@@ -114,10 +112,11 @@ export class TargetStore {
 
     // 2. Jika pesan dari Grup WA
     if (isGroup) {
-      const summaryMatch = this.matchesAny(this.config.summary_groups, groupName, senderJid);
+      const summaryInfoMatch = this.matchesAny(this.config.summary_groups, groupName, senderJid);
+      const summaryOnlyMatch = this.matchesAny(this.config.summary_only_groups, groupName, senderJid);
       const alertMatch = this.matchesAny(this.config.alert_only_groups, groupName, senderJid);
 
-      if (!summaryMatch && !alertMatch) {
+      if (!summaryInfoMatch && !summaryOnlyMatch && !alertMatch) {
         return {
           allowed: false,
           mode: 'IGNORED',
@@ -125,7 +124,6 @@ export class TargetStore {
         };
       }
 
-      // Cek filter pengirim di dalam grup
       const allowAllSenders =
         this.config.senders_in_groups.length === 0 ||
         this.config.senders_in_groups.includes('*');
@@ -141,22 +139,30 @@ export class TargetStore {
         }
       }
 
-      if (summaryMatch) {
+      if (summaryInfoMatch) {
         return {
           allowed: true,
           mode: 'SUMMARY_GROUP',
-          matchedReason: `Grup Rangkuman: "${summaryMatch}"`,
+          matchedReason: `Grup Rangkum+Info: "${summaryInfoMatch}"`,
+        };
+      }
+
+      if (summaryOnlyMatch) {
+        return {
+          allowed: true,
+          mode: 'SUMMARY_ONLY_GROUP',
+          matchedReason: `Grup Rangkum Saja: "${summaryOnlyMatch}"`,
         };
       }
 
       return {
         allowed: true,
         mode: 'ALERT_ONLY_GROUP',
-        matchedReason: `Grup Info Penting: "${alertMatch}"`,
+        matchedReason: `Grup Info Saja: "${alertMatch}"`,
       };
     }
 
-    // 3. Jika pesan dari Chat Pribadi biasa
+    // 3. Chat Pribadi biasa
     if (this.config.allow_all_personal_chats) {
       return {
         allowed: true,
@@ -181,48 +187,83 @@ export class TargetStore {
     };
   }
 
-  public addSummaryGroup(name: string): boolean {
-    const clean = name.trim();
+  private addUnique(arr: string[], value: string): boolean {
+    const clean = value.trim();
     if (!clean) return false;
-    if (!this.config.summary_groups.some((g) => g.toLowerCase() === clean.toLowerCase())) {
-      this.config.summary_groups.push(clean);
+    if (!arr.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      arr.push(clean);
       this.save();
       return true;
     }
     return false;
+  }
+
+  public addSummaryGroup(name: string): boolean {
+    return this.addUnique(this.config.summary_groups, name);
+  }
+
+  public addSummaryOnlyGroup(name: string): boolean {
+    return this.addUnique(this.config.summary_only_groups, name);
   }
 
   public addAlertGroup(name: string): boolean {
-    const clean = name.trim();
-    if (!clean) return false;
-    if (!this.config.alert_only_groups.some((g) => g.toLowerCase() === clean.toLowerCase())) {
-      this.config.alert_only_groups.push(clean);
-      this.save();
-      return true;
-    }
-    return false;
+    return this.addUnique(this.config.alert_only_groups, name);
   }
 
   public addVip(nameOrPhone: string): boolean {
-    const clean = nameOrPhone.trim();
-    if (!clean) return false;
-    if (!this.config.vip_emergency.some((v) => v.toLowerCase() === clean.toLowerCase())) {
-      this.config.vip_emergency.push(clean);
-      this.save();
-      return true;
-    }
-    return false;
+    return this.addUnique(this.config.vip_emergency, nameOrPhone);
   }
 
   public addPersonalChat(nameOrPhone: string): boolean {
-    const clean = nameOrPhone.trim();
-    if (!clean) return false;
-    if (!this.config.personal_chats.some((p) => p.toLowerCase() === clean.toLowerCase())) {
-      this.config.personal_chats.push(clean);
-      this.save();
-      return true;
+    return this.addUnique(this.config.personal_chats, nameOrPhone);
+  }
+
+  public editTarget(oldName: string, newName: string): boolean {
+    const oldClean = oldName.trim().toLowerCase();
+    const newClean = newName.trim();
+    if (!oldClean || !newClean) return false;
+
+    let updated = false;
+    const lists = [
+      this.config.vip_emergency,
+      this.config.summary_groups,
+      this.config.summary_only_groups,
+      this.config.alert_only_groups,
+      this.config.personal_chats,
+    ];
+
+    for (const arr of lists) {
+      const idx = arr.findIndex((item) => item.toLowerCase() === oldClean);
+      if (idx !== -1) {
+        arr[idx] = newClean;
+        updated = true;
+      }
     }
-    return false;
+
+    if (updated) this.save();
+    return updated;
+  }
+
+  public moveTarget(
+    name: string,
+    targetType: 'rangkum_info' | 'rangkum_aja' | 'info' | 'vip' | 'chat'
+  ): boolean {
+    const clean = name.trim();
+    if (!clean) return false;
+    this.removeTarget(clean);
+
+    switch (targetType) {
+      case 'rangkum_info':
+        return this.addSummaryGroup(clean);
+      case 'rangkum_aja':
+        return this.addSummaryOnlyGroup(clean);
+      case 'info':
+        return this.addAlertGroup(clean);
+      case 'vip':
+        return this.addVip(clean);
+      case 'chat':
+        return this.addPersonalChat(clean);
+    }
   }
 
   public removeTarget(keyword: string): boolean {
@@ -238,6 +279,7 @@ export class TargetStore {
 
     this.config.vip_emergency = filterList(this.config.vip_emergency);
     this.config.summary_groups = filterList(this.config.summary_groups);
+    this.config.summary_only_groups = filterList(this.config.summary_only_groups);
     this.config.alert_only_groups = filterList(this.config.alert_only_groups);
     this.config.personal_chats = filterList(this.config.personal_chats);
 
