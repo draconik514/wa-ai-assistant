@@ -13,6 +13,7 @@ import { linkStore } from '../storage/linkStore.js';
 import { aiUsageStore } from '../storage/aiUsageStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
+import { activityStore } from '../storage/activityStore.js';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -93,9 +94,43 @@ export class DashboardService {
           return;
         }
 
+        if (method === 'POST' && url === '/api/tasks') {
+          const body = await this.readJsonBody(req);
+          const title = (body?.title || '').trim();
+          if (!title) {
+            this.sendJson(res, 400, { ok: false, error: 'Judul tugas wajib diisi.' });
+            return;
+          }
+          const urgency = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(body?.urgency)
+            ? body.urgency
+            : 'MEDIUM';
+          const deadlineIso = body?.deadlineIso ? new Date(body.deadlineIso).toISOString() : null;
+          const task = taskStore.addTask({
+            type: (body?.type || 'MANUAL').trim(),
+            title,
+            summary: (body?.summary || title).trim(),
+            actionRequired: (body?.actionRequired || 'Kerjakan sesuai jadwal').trim(),
+            deadlineIso,
+            locationOrLink: body?.locationOrLink ? String(body.locationOrLink).trim() : null,
+            urgency,
+            groupName: (body?.groupName || 'Dashboard Manual').trim(),
+            sender: 'Dashboard',
+            messageSnippet: (body?.summary || title).trim().slice(0, 200),
+          });
+          this.sendJson(res, 201, { ok: true, task });
+          return;
+        }
+
         if (method === 'POST' && url.startsWith('/api/tasks/') && url.endsWith('/done')) {
           const id = url.split('/')[3];
           const updated = taskStore.updateTask(id, { status: 'DONE' });
+          this.sendJson(res, updated ? 200 : 404, { ok: Boolean(updated) });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/tasks/') && url.endsWith('/reopen')) {
+          const id = url.split('/')[3];
+          const updated = taskStore.updateTask(id, { status: 'PENDING' });
           this.sendJson(res, updated ? 200 : 404, { ok: Boolean(updated) });
           return;
         }
@@ -155,6 +190,19 @@ export class DashboardService {
           return;
         }
 
+        if (method === 'POST' && url === '/api/activity') {
+          const body = await this.readJsonBody(req);
+          const result = activityStore.setFromCommand(body?.input || '');
+          this.sendJson(res, result.ok ? 200 : 400, result);
+          return;
+        }
+
+        if (method === 'DELETE' && url === '/api/activity') {
+          activityStore.clear();
+          this.sendJson(res, 200, { ok: true });
+          return;
+        }
+
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       } catch (err) {
@@ -210,6 +258,10 @@ export class DashboardService {
       }
     }
 
+    const pendingSummaries = summaryBuffer
+      .getGroupsWithPendingMessages()
+      .map((group) => ({ group, count: summaryBuffer.getCount(group) }));
+
     return {
       waConnected: isWaConnected(),
       uptimeSec: Math.floor(process.uptime()),
@@ -218,6 +270,9 @@ export class DashboardService {
       freeMemGb: (os.freemem() / 1024 / 1024 / 1024).toFixed(2),
       diskInfo,
       quietHours: quietQueue.isQuietHours(),
+      timezone: config.cron.timezone,
+      activity: activityStore.getActive(),
+      pendingSummaries,
       aiUsage: aiUsageStore.getStats(),
       aiModels: {
         gemini: config.gemini.model,
