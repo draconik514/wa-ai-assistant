@@ -2,6 +2,7 @@ import { config } from '../config/env.js';
 import { TaskItem, taskStore } from '../storage/taskStore.js';
 import { targetStore } from '../storage/targetStore.js';
 import { linkStore } from '../storage/linkStore.js';
+import { activityStore } from '../storage/activityStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
 import { geminiService, VipAnalysis } from './gemini.js';
@@ -363,6 +364,8 @@ ${this.escapeHtml(summaryText)}
   private async registerMenuCommands() {
     await this.callApi('setMyCommands', {
       commands: [
+        { command: 'kegiatan', description: 'Set aktivitas sekarang (/kegiatan 30m beli air)' },
+        { command: 'kegiatan_off', description: 'Hapus status aktivitas sekarang' },
         { command: 'status', description: 'Cek kesehatan VPS, RAM, Disk & koneksi WA' },
         { command: 'pause', description: 'Jeda notif VIP saat lagi chattan (/pause atau /pause Tiwi)' },
         { command: 'resume', description: 'Nyalakan lagi notif VIP setelah selesai (/resume)' },
@@ -425,6 +428,8 @@ Kelola semua grup & kontak langsung dari Telegram:
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
+/kegiatan <i>[durasi/jam] [aktivitas]</i> — Set kegiatan saat lagi off (misal: /kegiatan 30m beli air di luar)
+/kegiatan_off — Selesaikan / hapus status kegiatan sekarang
 /pause <i>[Nama]</i> — Jeda notif & bot VIP saat lagi chattan langsung
 /resume <i>[Nama]</i> — Nyalakan lagi notif & bot VIP (/nyala)
 /status — Cek kesehatan VPS (RAM, Disk, Uptime & Status WA)
@@ -477,6 +482,41 @@ Kelola semua grup & kontak langsung dari Telegram:
 🤖 <b>AI Engine:</b> Gemini + Groq (Round-Robin) + Whisper Media`,
         'HTML'
       );
+      return;
+    }
+
+    if (cmd === '/kegiatan') {
+      if (!arg) {
+        const active = activityStore.getActive();
+        if (!active) {
+          await this.sendMessage(
+            `🏃 <b>Belum ada kegiatan yang diset saat ini.</b>\n\nContoh cara pakai:\n• <code>/kegiatan 30m beli air dulu di luar disuruh mama</code>\n• <code>/kegiatan 2j kuliah algoritma di kampus</code>\n• <code>/kegiatan 13:00-14:30 beli air di luar</code>`,
+            'HTML'
+          );
+        } else {
+          await this.sendMessage(
+            `🏃 <b>KEGIATAN AKTIF SEKARANG:</b>\n📌 <b>${this.escapeHtml(active.description)}</b>\n⏰ Berlaku sampai pukul <b>${active.endTimeLabel}</b>\n\n<i>Jika Tiwi/Bunda ngechat, bot otomatis memberi tahu kegiatan ini! Ketik /kegiatan_off jika sudah selesai.</i>`,
+            'HTML'
+          );
+        }
+        return;
+      }
+
+      const res = activityStore.setFromCommand(arg);
+      if (!res.ok || !res.activity) {
+        await this.sendMessage(`⚠️ ${res.error}`, 'HTML');
+        return;
+      }
+      await this.sendMessage(
+        `✅ <b>Kegiatan Berhasil Disimpan!</b>\n📌 <b>Aktivitas:</b> ${this.escapeHtml(res.activity.description)}\n⏰ <b>Sampai pukul:</b> <b>${res.activity.endTimeLabel}</b>\n\n❤️ <i>Kalau Tiwi ngechat sebelum jam ${res.activity.endTimeLabel}, bot langsung membalas dengan kata-kata sayang sesuai kegiatan ini!</i>`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/kegiatan_off' || cmd === '/selesai_kegiatan') {
+      activityStore.clear();
+      await this.sendMessage('✅ Status kegiatan kamu sudah dibersihkan. Mode balasan kembali normal!', 'HTML');
       return;
     }
 

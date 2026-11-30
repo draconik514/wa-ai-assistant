@@ -4,6 +4,7 @@ import { BufferedMessage, RecentHistoryItem } from '../storage/summaryBuffer.js'
 import { TaskItem } from '../storage/taskStore.js';
 import { LinkCategory } from '../storage/linkStore.js';
 import { aiUsageStore } from '../storage/aiUsageStore.js';
+import { activityStore } from '../storage/activityStore.js';
 
 export interface VipAnalysis {
   category: 'DARURAT_MINTA_TOLONG' | 'KHAWATIR_PANGGILAN' | 'TUGAS_KULIAH' | 'CHAT_BIASA';
@@ -449,10 +450,14 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
     messageText: string
   ): Promise<string | null> {
     const isBunda = senderName.toLowerCase().includes('bunda');
+    const activeActivity = activityStore.getActive();
+    const activityContext = activeActivity
+      ? `\nInfo Kegiatan Abi Saat Ini: Abi sedang "${activeActivity.description}" (perkiraan selesai jam ${activeActivity.endTimeLabel}).`
+      : '';
 
     const prompt = isBunda
       ? `
-Anda bertindak sebagai cucu bernama "Abi" yang membalas pesan/Voice Note dari nenek tersayang bernama "Bunda".
+Anda bertindak sebagai cucu bernama "Abi" yang membalas pesan/Voice Note dari nenek tersayang bernama "Bunda".${activityContext}
 Pesan/Voice Note dari Bunda:
 """
 ${messageText}
@@ -463,21 +468,26 @@ Aturan WAJIB:
 2. Panggil "Bunda" dan sebut diri kamu "Abi".
 3. DILARANG KERAS menggunakan kata "sayang".
 4. DILARANG KERAS menambahkan label "(bot abi)" atau menyebut kata bot/AI.
-5. Jawab sesuai konteks yang Bunda minta (contoh jika Bunda suruh cuci piring: "Iya Bunda, bentar ya Bunda, nanti Abi yang cuci piringnya sebentar ya Bunda.").
+5. Jika ada Info Kegiatan Abi Saat Ini, beri tahu Bunda dengan sopan bahwa Abi sedang kegiatan tersebut sampai jam ${activeActivity?.endTimeLabel || 'nanti'} dan setelah itu langsung dikerjakan/dihubungi. Jika tidak ada, jawab sesuai konteks permintaan Bunda.
 6. Buat singkat 1-2 kalimat natural seperti chat WhatsApp biasa.
 `
       : `
-Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi) saat Abi lagi sibuk/jauh dari HP.
+Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi) saat Abi lagi off/sibuk.${activityContext}
 Pesan dari ${senderName}:
 """
 ${messageText}
 """
 
 Aturan WAJIB:
-1. Gunakan bahasa Indonesia yang manis, lembut, manja, dan penuh rasa sayang (misal panggil "sayang" / "cinta", contoh gaya: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️").
-2. Tetap sesuaikan sedikit dengan konteks pesan dia agar terasa nyambung dan perhatian.
-3. Buat singkat 1-2 kalimat natural seperti chat pacar.
-4. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
+1. Gunakan bahasa Indonesia yang manis, lembut, manja, dan penuh rasa sayang (panggil "sayang" / "cinta").
+2. ${
+        activeActivity
+          ? `WAJIB beri tahu Tiwi bahwa Abi sekarang lagi "${activeActivity.description}" (sampai sekitar jam ${activeActivity.endTimeLabel}), contoh gaya: "Sabar ya sayang, Abi lagi ${activeActivity.description} sampai jam ${activeActivity.endTimeLabel}, nanti selesai langsung Abi kabarin ya cinta ❤️"`
+          : `Contoh gaya: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️"`
+      }
+3. Tetap nyambung sedikit dengan konteks pesan dia agar terasa perhatian.
+4. Buat singkat 1-2 kalimat natural seperti chat pacar.
+5. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
 `;
 
     return this.callAI(prompt, false, 0.35);
