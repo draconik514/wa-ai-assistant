@@ -606,5 +606,27 @@ async function summarizeNow() {
   await loadState();
 }
 
+document.addEventListener('keydown', (e) => {
+  const tag = (e.target?.tagName || '').toLowerCase();
+  const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
+
+  if (e.key === 'Escape') {
+    const modal = document.getElementById('taskModal');
+    if (modal && !modal.classList.contains('hidden')) {
+      closeTaskModal();
+    }
+    return;
+  }
+
+  if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+
+  if (e.key === '/' && !document.getElementById('appView').classList.contains('hidden')) {
+    e.preventDefault();
+    document.getElementById('linkSearch')?.focus();
+  } else if ((e.key === 'r' || e.key === 'R') && !document.getElementById('appView').classList.contains('hidden')) {
+    manualRefresh();
+  }
+});
+
 loadState();
 setInterval(loadState, 10000);

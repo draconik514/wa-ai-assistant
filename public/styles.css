@@ -986,6 +986,10 @@ button:disabled {
   .form-row {
     grid-template-columns: 1fr;
   }
+  #feedSearch {
+    max-width: none !important;
+    width: 100%;
+  }
   .toast-container {
     left: 14px;
     right: 14px;
