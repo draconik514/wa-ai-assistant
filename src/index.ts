@@ -13,6 +13,7 @@ import { targetStore } from './storage/targetStore.js';
 import { linkStore } from './storage/linkStore.js';
 import { AUTO_SUMMARIZE_THRESHOLD, BufferedMessage, summaryBuffer } from './storage/summaryBuffer.js';
 import { quietQueue } from './storage/quietQueue.js';
+import { activityStore } from './storage/activityStore.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
 
 interface VipBatchState {
@@ -22,8 +23,60 @@ interface VipBatchState {
   timer: NodeJS.Timeout;
 }
 
+interface TiwiDebounceState {
+  senderName: string;
+  senderJid: string;
+  texts: string[];
+  timer: NodeJS.Timeout;
+}
+
 const vipReplyCooldown = new Map<string, number>();
 const vipBatches = new Map<string, VipBatchState>();
+let tiwiDebounce: TiwiDebounceState | null = null;
+let tiwiInformedKey: string | null = null;
+const tiwiChatHistory: { role: string; text: string }[] = [];
+
+async function handleTiwiDelayedReply() {
+  const state = tiwiDebounce;
+  tiwiDebounce = null;
+  if (!state) return;
+
+  if (targetStore.isVipPaused(state.senderName, state.senderJid)) {
+    console.log('⏸️ [VIP Paused] Balasan ke Tiwi dibatalkan karena mode /pause aktif.');
+    return;
+  }
+
+  const combinedText = state.texts.join('\n');
+  const activeActivity = activityStore.getActive();
+  const currentKey = activeActivity ? activeActivity.startIso : 'default_busy';
+  const allowBusyOrActivityMention = tiwiInformedKey !== currentKey;
+
+  try {
+    const reply = await geminiService.generateVipAutoReply(state.senderName, combinedText, {
+      allowBusyOrActivityMention,
+      recentTurns: tiwiChatHistory.slice(-8),
+    });
+
+    if (reply) {
+      const sent = await whatsAppService.sendReply(state.senderJid, reply);
+      if (sent.ok) {
+        tiwiInformedKey = currentKey;
+        tiwiChatHistory.push({ role: 'Tiwi', text: combinedText });
+        tiwiChatHistory.push({ role: 'Abi (Bot)', text: reply });
+        while (tiwiChatHistory.length > 10) tiwiChatHistory.shift();
+
+        // Update autoReplySent di batch Telegram jika masih menunggu
+        const batch = vipBatches.get(state.senderJid);
+        if (batch && !batch.autoReplySent) {
+          batch.autoReplySent = reply;
+        }
+        console.log(`   ❤️ Balasan penuh sayang terkirim ke Tiwi (mentionBusy=${allowBusyOrActivityMention}): "${reply}"`);
+      }
+    }
+  } catch (err) {
+    console.error('[Tiwi AutoReply] Error:', err);
+  }
+}
 
 async function flushVipBatch(senderJid: string) {
   const batch = vipBatches.get(senderJid);
@@ -232,11 +285,30 @@ async function main() {
     // Simpan otomatis tautan (Drive, Zoom, GMeet, Form) ke Link Vault
     extractAndSaveLinks(messageText, groupName, senderName).catch(() => {});
 
-    // MODE A: VIP DARURAT (Tiwi & Bunda) — Rangkum per 5 menit + Pauseable + Auto-reply 5 menit
+    // MODE A: VIP DARURAT (Tiwi & Bunda) — Rangkum Telegram per 5 menit + Pauseable
     if (mode === 'VIP_EMERGENCY') {
       if (targetStore.isVipPaused(senderName, senderJid)) {
         console.log(`⏸️ [VIP Paused] Pesan dari ${senderName} dilewati (sedang mode /pause).`);
         return;
+      }
+
+      const isBunda = senderName.toLowerCase().includes('bunda');
+
+      if (!isBunda) {
+        // KHUSUS TIWI: Tanpa jeda 5 menit! Micro-debounce 4 detik untuk gabung bubble beruntun, lalu balas penuh kasih sayang
+        if (tiwiDebounce) {
+          clearTimeout(tiwiDebounce.timer);
+          tiwiDebounce.texts.push(messageText);
+          tiwiDebounce.senderName = senderName;
+          tiwiDebounce.timer = setTimeout(() => {
+            handleTiwiDelayedReply().catch((err) => console.error('[Tiwi Reply] Error:', err));
+          }, 4000);
+        } else {
+          const timer = setTimeout(() => {
+            handleTiwiDelayedReply().catch((err) => console.error('[Tiwi Reply] Error:', err));
+          }, 4000);
+          tiwiDebounce = { senderName, senderJid, texts: [messageText], timer };
+        }
       }
 
       const existing = vipBatches.get(senderJid);
@@ -247,28 +319,30 @@ async function main() {
         return;
       }
 
-      // Pesan pertama di jendela 5 menit -> cek auto-reply cooldown 5 menit
+      // Pesan pertama di jendela 5 menit (untuk Bunda tetap pakai cooldown 5m)
       let autoReplyText: string | null = null;
-      const now = Date.now();
-      const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
-      const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
+      if (isBunda) {
+        const now = Date.now();
+        const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
+        const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
 
-      if (now - lastReplyAt >= cooldownMs) {
-        try {
-          const generatedReply = await geminiService.generateVipAutoReply(senderName, messageText);
-          if (generatedReply) {
-            const sent = await whatsAppService.sendReply(senderJid, generatedReply);
-            if (sent.ok) {
-              autoReplyText = generatedReply;
-              vipReplyCooldown.set(senderJid, now);
-              console.log(`   ✉️ Auto-reply VIP terkirim ke ${senderName} (cooldown ${config.preferences.vipCooldownMinutes}m).`);
+        if (now - lastReplyAt >= cooldownMs) {
+          try {
+            const generatedReply = await geminiService.generateVipAutoReply(senderName, messageText);
+            if (generatedReply) {
+              const sent = await whatsAppService.sendReply(senderJid, generatedReply);
+              if (sent.ok) {
+                autoReplyText = generatedReply;
+                vipReplyCooldown.set(senderJid, now);
+                console.log(`   ✉️ Auto-reply Bunda terkirim (cooldown ${config.preferences.vipCooldownMinutes}m).`);
+              }
             }
+          } catch (err) {
+            console.error('[Bunda AutoReply] Error:', err);
           }
-        } catch (err) {
-          console.error('[VIP AutoReply] Error:', err);
+        } else {
+          console.log(`   ⏳ Auto-reply Bunda masih dalam cooldown ${config.preferences.vipCooldownMinutes}m.`);
         }
-      } else {
-        console.log(`   ⏳ Auto-reply VIP untuk ${senderName} masih dalam cooldown ${config.preferences.vipCooldownMinutes}m.`);
       }
 
       const batchMs = config.preferences.vipBatchMinutes * 60 * 1000;

@@ -447,13 +447,32 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
    */
   public async generateVipAutoReply(
     senderName: string,
-    messageText: string
+    messageText: string,
+    options?: {
+      allowBusyOrActivityMention?: boolean;
+      recentTurns?: { role: string; text: string }[];
+    }
   ): Promise<string | null> {
     const isBunda = senderName.toLowerCase().includes('bunda');
     const activeActivity = activityStore.getActive();
-    const activityContext = activeActivity
-      ? `\nInfo Kegiatan Abi Saat Ini: Abi sedang "${activeActivity.description}" (perkiraan selesai jam ${activeActivity.endTimeLabel}).`
-      : '';
+    const allowBusy = options?.allowBusyOrActivityMention !== false;
+    const activityContext =
+      allowBusy && activeActivity
+        ? `\nInfo Kegiatan Abi Saat Ini: Abi sedang "${activeActivity.description}" (perkiraan selesai jam ${activeActivity.endTimeLabel}).`
+        : '';
+
+    const historyBlock =
+      options?.recentTurns && options.recentTurns.length > 0
+        ? `\nRiwayat Percakapan Terakhir:\n${options.recentTurns
+            .map((t) => `${t.role}: ${t.text}`)
+            .join('\n')}\n`
+        : '';
+
+    const tiwiInstruction = allowBusy
+      ? activeActivity
+        ? `WAJIB beri tahu Tiwi (baru pertama kali ini saja) bahwa Abi sekarang lagi "${activeActivity.description}" sampai sekitar jam ${activeActivity.endTimeLabel}, dengan kata penuh kasih sayang. Contoh: "Sabar ya sayang, Abi lagi ${activeActivity.description} sampai jam ${activeActivity.endTimeLabel}, nanti selesai langsung Abi kabarin ya cinta ❤️"`
+        : `Beri tahu Tiwi dengan lembut (baru pertama kali ini saja) bahwa Abi lagi sibuk sebentar dan sebentar lagi langsung dihubungi, contoh: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️"`
+      : `ATURAN SANGAT PENTING: JANGAN mengulang lagi kata "sibuk" atau kegiatan Abi (karena sudah diberi tahu sebelumnya!). Langsung balas dan tanggapi isi chat Tiwi dengan nyambung, romantis, penuh kasih sayang, perhatian, dan cinta sesuai alur obrolan!`;
 
     const prompt = isBunda
       ? `
@@ -472,25 +491,21 @@ Aturan WAJIB:
 6. Buat singkat 1-2 kalimat natural seperti chat WhatsApp biasa.
 `
       : `
-Anda bertindak sebagai asisten AI milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi) saat Abi lagi off/sibuk.${activityContext}
-Pesan dari ${senderName}:
+Anda bertindak sebagai asisten AI penuh cinta milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi).${activityContext}${historyBlock}
+Pesan terbaru dari Tiwi:
 """
 ${messageText}
 """
 
 Aturan WAJIB:
-1. Gunakan bahasa Indonesia yang manis, lembut, manja, dan penuh rasa sayang (panggil "sayang" / "cinta").
-2. ${
-        activeActivity
-          ? `WAJIB beri tahu Tiwi bahwa Abi sekarang lagi "${activeActivity.description}" (sampai sekitar jam ${activeActivity.endTimeLabel}), contoh gaya: "Sabar ya sayang, Abi lagi ${activeActivity.description} sampai jam ${activeActivity.endTimeLabel}, nanti selesai langsung Abi kabarin ya cinta ❤️"`
-          : `Contoh gaya: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️"`
-      }
-3. Tetap nyambung sedikit dengan konteks pesan dia agar terasa perhatian.
-4. Buat singkat 1-2 kalimat natural seperti chat pacar.
+1. Gunakan bahasa Indonesia yang sangat manis, lembut, manja, hangat, dan penuh rasa sayang & cinta (panggil "sayang" / "cinta" / "cantik").
+2. ${tiwiInstruction}
+3. Pastikan balasan nyambung dengan isi pesan terbaru Tiwi dan riwayat percakapan terakhir.
+4. Buat singkat 1-3 kalimat natural seperti chat pacar yang penuh kasih sayang.
 5. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
 `;
 
-    return this.callAI(prompt, false, 0.35);
+    return this.callAI(prompt, false, 0.45);
   }
 
   /**
