@@ -161,6 +161,20 @@ function renderTelemetry(s) {
   document.getElementById('stAiTokens').textContent = `${totalTokToday.toLocaleString('id-ID')} token hari ini`;
 }
 
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toastContainer');
+  if (!container) return;
+  const el = document.createElement('div');
+  el.className = `toast is-${type}`;
+  el.innerHTML = `<span>${esc(message)}</span>`;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.2s ease';
+    setTimeout(() => el.remove(), 200);
+  }, 3200);
+}
+
 async function setActivity() {
   const input = document.getElementById('activityInput');
   const text = input.value.trim();
@@ -168,19 +182,22 @@ async function setActivity() {
   try {
     await api('/api/activity', { method: 'POST', body: JSON.stringify({ input: text }) });
     input.value = '';
+    showToast('Status kegiatan diperbarui.', 'success');
     await loadState();
   } catch (err) {
-    alert(err.message);
+    showToast(err.message || 'Format kegiatan tidak valid.', 'error');
   }
 }
 
 async function clearActivity() {
   await api('/api/activity', { method: 'DELETE' });
+  showToast('Status kegiatan dihapus.', 'info');
   await loadState();
 }
 
 async function manualRefresh() {
   await loadState();
+  showToast('Data dashboard disegarkan.', 'info');
 }
 
 async function loadState() {
@@ -308,7 +325,13 @@ function setTaskFilter(f) {
   renderTasks();
 }
 
-function setLinkCategory(c) { linkCategory = c; renderLinks(); }
+function setLinkCategory(c) {
+  linkCategory = c;
+  document.querySelectorAll('#linkCatBar .filter-tab').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.cat === c);
+  });
+  renderLinks();
+}
 
 function openTaskModal() {
   document.getElementById('taskModal').classList.remove('hidden');
@@ -343,11 +366,13 @@ async function createTask() {
   document.getElementById('newTaskGroup').value = '';
   document.getElementById('newTaskSummary').value = '';
   closeTaskModal();
+  showToast(`Tugas "${title}" ditambahkan.`, 'success');
   await loadState();
 }
 
 async function reopenTask(id) {
   await api('/api/tasks/' + id + '/reopen', { method: 'POST' });
+  showToast('Tugas dibuka kembali.', 'info');
   await loadState();
 }
 
@@ -402,20 +427,99 @@ function renderTasks() {
     .join('');
 }
 
+function getInitials(name) {
+  const parts = String(name || '?').trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
 function renderFeed() {
   const box = document.getElementById('feedList');
-  const items = appState?.recentHistory || [];
-  document.getElementById('feedCountChip').textContent = String(items.length);
-  if (!items.length) { box.innerHTML = '<div class="empty-state">Belum ada aktivitas masuk.</div>'; return; }
-  box.innerHTML = items.map((f) => `<div class="feed-item"><div class="feed-body"><div class="feed-head"><span class="feed-sender">${esc(f.sender)}</span><span class="feed-group">${esc(f.groupName)}</span></div><div class="feed-text">${esc((f.text || '').slice(0, 160))}</div></div></div>`).join('');
+  const query = (document.getElementById('feedSearch')?.value || '').trim().toLowerCase();
+  const all = appState?.recentHistory || [];
+  const items = all.filter(
+    (f) =>
+      !query ||
+      (f.sender || '').toLowerCase().includes(query) ||
+      (f.groupName || '').toLowerCase().includes(query) ||
+      (f.text || '').toLowerCase().includes(query)
+  );
+  document.getElementById('feedCountChip').textContent = `${items.length}`;
+
+  if (!items.length) {
+    box.innerHTML = `<div class="empty-state">${query ? 'Tidak ada pesan cocok dengan filter.' : 'Belum ada aktivitas masuk.'}</div>`;
+    return;
+  }
+
+  box.innerHTML = items
+    .map((f) => {
+      const timeLabel = new Date(f.timestamp).toLocaleTimeString('id-ID', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      return `<article class="feed-item">
+        <div class="avatar-circle" aria-hidden="true">${esc(getInitials(f.sender))}</div>
+        <div class="feed-body">
+          <div class="feed-head">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span class="feed-sender">${esc(f.sender)}</span>
+              <span class="feed-group">${esc(f.groupName)}</span>
+            </div>
+            <span class="muted mono">${esc(timeLabel)}</span>
+          </div>
+          <div class="feed-text">${esc((f.text || '').slice(0, 180))}</div>
+        </div>
+      </article>`;
+    })
+    .join('');
 }
 
 function renderLinks() {
   const box = document.getElementById('linksBox');
-  const links = appState?.links || [];
-  document.getElementById('linkCountChip').textContent = String(links.length);
-  if (!links.length) { box.innerHTML = '<div class="empty-state">Belum ada link tersimpan.</div>'; return; }
-  box.innerHTML = links.map((l) => `<div class="link-item"><div class="task-top"><div><span class="badge badge-${esc(l.category)}">${esc(l.category)}</span> <strong>${esc(l.label)}</strong></div><button class="btn-red btn-sm" onclick="delLink('${l.id}')">Hapus</button></div><div class="link-url">${esc(l.url)}</div></div>`).join('');
+  const q = (document.getElementById('linkSearch')?.value || '').trim().toLowerCase();
+  const all = appState?.links || [];
+  const list = all.filter((l) => {
+    const matchCat = linkCategory === 'ALL' || l.category === linkCategory;
+    const matchQ =
+      !q ||
+      (l.label || '').toLowerCase().includes(q) ||
+      (l.groupName || '').toLowerCase().includes(q) ||
+      (l.category || '').toLowerCase().includes(q) ||
+      (l.url || '').toLowerCase().includes(q);
+    return matchCat && matchQ;
+  });
+
+  document.getElementById('linkCountChip').textContent = `${list.length}`;
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-state">${q || linkCategory !== 'ALL' ? 'Link tidak ditemukan untuk filter ini.' : 'Belum ada link tersimpan.'}</div>`;
+    return;
+  }
+
+  box.innerHTML = list
+    .map(
+      (l) => `<article class="link-item">
+        <div class="task-top">
+          <div class="task-title-wrap">
+            <span class="badge badge-${esc(l.category)}">${esc(l.category)}</span>
+            <strong style="font-size:13.5px">${esc(l.label)}</strong>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            <button type="button" class="btn-ghost btn-sm" data-url="${esc(l.url)}" onclick="copyLink(this.dataset.url)">Salin</button>
+            <a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none"><button type="button" class="btn-green btn-sm">Buka</button></a>
+            <button type="button" class="btn-red btn-sm" onclick="delLink('${l.id}')">Hapus</button>
+          </div>
+        </div>
+        <div class="task-meta">
+          <span>${esc(l.groupName)}</span>
+          <span>•</span>
+          <span>${esc(l.sender)}</span>
+          <span>•</span>
+          <span class="mono">${formatRelativeTime(l.savedAt)}</span>
+        </div>
+        <div class="link-url">${esc(l.url)}</div>
+      </article>`
+    )
+    .join('');
 }
 
 function renderTargets(targets) {
@@ -427,23 +531,80 @@ function renderTargets(targets) {
     ['Info Penting Saja', targets.alert_only_groups],
     ['Chat Pribadi', targets.personal_chats],
   ];
-  document.getElementById('targetsBox').innerHTML = groups.map(([label, arr]) => `<div class="target-group"><div class="target-label"><span>${label}</span><span class="mono">${(arr || []).length}</span></div>${(arr && arr.length) ? arr.map((v) => `<span class="pill">${esc(v)} <button onclick="rmTarget('${esc(v)}')">×</button></span>`).join('') : '<span class="muted">Kosong</span>'}</div>`).join('');
+  document.getElementById('targetsBox').innerHTML = groups
+    .map(
+      ([label, arr]) => `<div class="target-group">
+        <div class="target-label"><span>${label}</span><span class="mono">${(arr || []).length}</span></div>
+        ${arr && arr.length
+          ? arr
+              .map(
+                (v) => `<span class="pill">${esc(v)} <button type="button" data-val="${esc(v)}" onclick="rmTarget(this.dataset.val)" aria-label="Hapus ${esc(v)}">×</button></span>`
+              )
+              .join('')
+          : '<span class="muted">Kosong</span>'}
+      </div>`
+    )
+    .join('');
 }
 
-async function delLink(id) { await api('/api/links/' + id, { method: 'DELETE' }); await loadState(); }
-async function markDone(id) { await api('/api/tasks/' + id + '/done', { method: 'POST' }); await loadState(); }
-async function delTask(id) { await api('/api/tasks/' + id, { method: 'DELETE' }); await loadState(); }
+async function copyLink(url) {
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast('Link berhasil disalin ke clipboard.', 'success');
+  } catch {
+    showToast('Gagal menyalin link otomatis.', 'error');
+  }
+}
+
+async function delLink(id) {
+  await api('/api/links/' + id, { method: 'DELETE' });
+  showToast('Link dihapus dari Vault.', 'info');
+  await loadState();
+}
+
+async function markDone(id) {
+  await api('/api/tasks/' + id + '/done', { method: 'POST' });
+  showToast('Tugas ditandai selesai.', 'success');
+  await loadState();
+}
+
+async function delTask(id) {
+  await api('/api/tasks/' + id, { method: 'DELETE' });
+  showToast('Tugas dihapus.', 'info');
+  await loadState();
+}
+
 async function addTarget() {
   const category = document.getElementById('addCat').value;
   const value = document.getElementById('addVal').value.trim();
   if (!value) return;
-  await api('/api/targets/add', { method: 'POST', body: JSON.stringify({ category, value }) });
+  const res = await api('/api/targets/add', { method: 'POST', body: JSON.stringify({ category, value }) });
   document.getElementById('addVal').value = '';
+  showToast(res.ok ? `Target "${value}" ditambahkan.` : `Target "${value}" sudah ada.`, res.ok ? 'success' : 'info');
   await loadState();
 }
-async function rmTarget(value) { await api('/api/targets/remove', { method: 'POST', body: JSON.stringify({ value }) }); await loadState(); }
-async function toggleVip() { await api(currentPaused ? '/api/vip/resume' : '/api/vip/pause', { method: 'POST' }); await loadState(); }
-async function summarizeNow() { await api('/api/summarize', { method: 'POST' }); await loadState(); }
+
+async function rmTarget(value) {
+  await api('/api/targets/remove', { method: 'POST', body: JSON.stringify({ value }) });
+  showToast(`Target "${value}" dihapus.`, 'info');
+  await loadState();
+}
+
+async function toggleVip() {
+  await api(currentPaused ? '/api/vip/resume' : '/api/vip/pause', { method: 'POST' });
+  showToast(currentPaused ? 'VIP Auto-Reply diaktifkan kembali.' : 'VIP Auto-Reply dijeda sementara.', 'info');
+  await loadState();
+}
+
+async function summarizeNow() {
+  const r = await api('/api/summarize', { method: 'POST' });
+  if (r.count > 0) {
+    showToast(`Berhasil merangkum ${r.count} grup ke Telegram.`, 'success');
+  } else {
+    showToast('Belum ada pesan baru dalam antrean rangkuman.', 'info');
+  }
+  await loadState();
+}
 
 loadState();
 setInterval(loadState, 10000);
