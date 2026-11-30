@@ -201,47 +201,205 @@ async function loadState() {
   }
 }
 
+function formatRelativeTime(iso) {
+  if (!iso) return 'Belum pernah';
+  const diffSec = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (isNaN(diffSec)) return '-';
+  if (diffSec < 60) return 'Baru saja';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m lalu`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}j lalu`;
+  return `${Math.floor(diffSec / 86400)}h lalu`;
+}
+
+function getDeadlineBadge(deadlineIso, isDone) {
+  if (!deadlineIso) return { label: 'Tanpa deadline', cls: '' };
+  const target = new Date(deadlineIso);
+  if (isNaN(target.getTime())) return { label: 'Tanpa deadline', cls: '' };
+  const formatted = target.toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+  if (isDone) return { label: formatted, cls: '' };
+
+  const diffHours = (target.getTime() - Date.now()) / (1000 * 60 * 60);
+  if (diffHours < 0) return { label: `Terlewat • ${formatted}`, cls: 'is-overdue' };
+  if (diffHours <= 24) return { label: `${Math.max(1, Math.round(diffHours))}j lagi • ${formatted}`, cls: 'is-soon' };
+  const diffDays = Math.ceil(diffHours / 24);
+  return { label: `${diffDays}h lagi • ${formatted}`, cls: diffDays <= 2 ? 'is-soon' : '' };
+}
+
 function renderAiStats(u, models) {
   if (!u) return;
-  document.getElementById('aiDateBadge').textContent = `${u.date} • ${models?.mode || 'fallback'}`;
+  document.getElementById('aiDateBadge').textContent = `${u.date} • Mode: ${models?.mode || 'fallback'}`;
   const cards = [
-    { title: 'Google Gemini', model: models?.gemini || '-', data: u.gemini },
-    { title: 'Groq Chat (Key #1)', model: models?.groq || '-', data: u.groq },
-    { title: 'Groq Whisper Media', model: 'whisper-large-v3-turbo', data: u.groqMedia },
+    {
+      title: 'Google Gemini',
+      model: models?.gemini || 'gemini-3.5-flash-lite',
+      data: u.gemini,
+      accent: 'is-indigo',
+      quotaText: 'Free Tier Google AI Studio (Reset harian)',
+      pct: Math.min(100, Math.round(((u.gemini?.requestsToday || 0) / 1500) * 100)),
+    },
+    {
+      title: 'Groq Chat (Key #1)',
+      model: models?.groq || 'openai/gpt-oss-20b',
+      data: u.groq,
+      accent: '',
+      quotaText: u.groq?.rateLimitRequestsRemaining
+        ? `Sisa Req: ${u.groq.rateLimitRequestsRemaining}/${u.groq.rateLimitRequestsLimit || '?'} • Sisa Token: ${u.groq.rateLimitTokensRemaining || '?'}`
+        : 'Menunggu panggilan Groq berikutnya',
+      pct: u.groq?.rateLimitRequestsLimit && u.groq?.rateLimitRequestsRemaining
+        ? Math.max(0, Math.min(100, Math.round((1 - Number(u.groq.rateLimitRequestsRemaining) / Number(u.groq.rateLimitRequestsLimit)) * 100)))
+        : Math.min(100, (u.groq?.requestsToday || 0) * 2),
+    },
+    {
+      title: 'Groq Whisper Media (Key #2)',
+      model: 'whisper-large-v3-turbo',
+      data: u.groqMedia,
+      accent: 'is-amber',
+      quotaText: u.groqMedia?.rateLimitRequestsRemaining
+        ? `Sisa Req Audio: ${u.groqMedia.rateLimitRequestsRemaining}/${u.groqMedia.rateLimitRequestsLimit || '?'}`
+        : 'Khusus transkrip Voice Note WA',
+      pct: u.groqMedia?.rateLimitRequestsLimit && u.groqMedia?.rateLimitRequestsRemaining
+        ? Math.max(0, Math.min(100, Math.round((1 - Number(u.groqMedia.rateLimitRequestsRemaining) / Number(u.groqMedia.rateLimitRequestsLimit)) * 100)))
+        : Math.min(100, (u.groqMedia?.requestsToday || 0) * 4),
+    },
   ];
+
   document.getElementById('aiStatsGrid').innerHTML = cards
-    .map(
-      (c) => `<div class="ai-card">
+    .map((c) => {
+      const d = c.data || {};
+      const statusBadge = d.lastError
+        ? '<span class="badge badge-CRITICAL">Error</span>'
+        : d.requestsToday > 0
+          ? '<span class="badge badge-LOW">Aktif</span>'
+          : '<span class="badge badge-LAINNYA">Standby</span>';
+      const errHtml = d.lastError ? `<div class="ai-err">${esc(d.lastError.slice(0, 110))}</div>` : '';
+      return `<article class="ai-card">
         <div class="ai-card-head">
-          <div><div class="ai-name">${esc(c.title)}</div><div class="ai-model">${esc(c.model)}</div></div>
+          <div>
+            <div class="ai-name">${esc(c.title)}</div>
+            <div class="ai-model">${esc(c.model)}</div>
+          </div>
+          ${statusBadge}
         </div>
-        <div class="ai-stats-row"><span>Hari ini</span><strong class="mono">${c.data.requestsToday} req • ${(c.data.totalTokensToday || 0).toLocaleString('id-ID')} tok</strong></div>
-      </div>`
-    )
+        <div class="progress-track"><div class="progress-fill ${c.accent}" style="width: ${c.pct}%"></div></div>
+        <div class="ai-stats-row">
+          <span class="muted">Hari ini</span>
+          <strong class="mono">${d.requestsToday || 0} req • ${(d.totalTokensToday || 0).toLocaleString('id-ID')} tok</strong>
+        </div>
+        <div class="ai-stats-row">
+          <span class="muted">Prompt / Output</span>
+          <span class="mono muted">${(d.promptTokensToday || 0).toLocaleString('id-ID')} / ${(d.completionTokensToday || 0).toLocaleString('id-ID')}</span>
+        </div>
+        <div class="ai-stats-row">
+          <span class="muted">Total semua (${formatRelativeTime(d.lastUsedAt)})</span>
+          <span class="mono muted">${d.requestsTotal || 0} req • ${(d.totalTokensAllTime || 0).toLocaleString('id-ID')}</span>
+        </div>
+        <div class="ai-note">${esc(c.quotaText)}</div>
+        ${errHtml}
+      </article>`;
+    })
     .join('');
 }
 
-function setTaskFilter(f) { taskFilter = f; renderTasks(); }
+function setTaskFilter(f) {
+  taskFilter = f;
+  document.querySelectorAll('#taskFilterBar .filter-tab').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.filter === f);
+  });
+  renderTasks();
+}
+
 function setLinkCategory(c) { linkCategory = c; renderLinks(); }
-function openTaskModal() { document.getElementById('taskModal').classList.remove('hidden'); }
-function closeTaskModal() { document.getElementById('taskModal').classList.add('hidden'); }
-async function createTask() { closeTaskModal(); }
+
+function openTaskModal() {
+  document.getElementById('taskModal').classList.remove('hidden');
+  setTimeout(() => document.getElementById('newTaskTitle').focus(), 20);
+}
+
+function closeTaskModal() {
+  document.getElementById('taskModal').classList.add('hidden');
+}
+
+async function createTask() {
+  const title = document.getElementById('newTaskTitle').value.trim();
+  if (!title) return;
+  const urgency = document.getElementById('newTaskUrgency').value;
+  const deadlineRaw = document.getElementById('newTaskDeadline').value;
+  const groupName = document.getElementById('newTaskGroup').value.trim() || 'Dashboard Manual';
+  const summary = document.getElementById('newTaskSummary').value.trim() || title;
+
+  await api('/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify({
+      title,
+      urgency,
+      deadlineIso: deadlineRaw ? new Date(deadlineRaw).toISOString() : null,
+      groupName,
+      summary,
+    }),
+  });
+
+  document.getElementById('newTaskTitle').value = '';
+  document.getElementById('newTaskDeadline').value = '';
+  document.getElementById('newTaskGroup').value = '';
+  document.getElementById('newTaskSummary').value = '';
+  closeTaskModal();
+  await loadState();
+}
+
+async function reopenTask(id) {
+  await api('/api/tasks/' + id + '/reopen', { method: 'POST' });
+  await loadState();
+}
 
 function renderTasks() {
   const box = document.getElementById('tasksList');
-  const tasks = appState?.tasks || [];
-  document.getElementById('taskCountChip').textContent = String(tasks.length);
-  if (!tasks.length) { box.innerHTML = '<div class="empty-state">Belum ada tugas tercatat.</div>'; return; }
-  box.innerHTML = tasks.slice(0, 20).map((t) => `<div class="task-item urgency-${esc(t.urgency)} ${t.status === 'DONE' ? 'is-done' : ''}">
-    <div class="task-top">
-      <div class="task-title-wrap"><span class="badge badge-${esc(t.urgency)}">${esc(t.urgency)}</span><span class="task-title">${esc(t.title)}</span></div>
-      <div style="display:flex;gap:6px">
-        ${t.status !== 'DONE' ? `<button class="btn-green btn-sm" onclick="markDone('${t.id}')">Selesai</button>` : ''}
-        <button class="btn-red btn-sm" onclick="delTask('${t.id}')">Hapus</button>
-      </div>
-    </div>
-    <div class="task-summary">${esc(t.summary)}</div>
-  </div>`).join('');
+  const allTasks = appState?.tasks || [];
+  const filtered = allTasks.filter((t) => {
+    if (taskFilter === 'PENDING') return t.status !== 'DONE';
+    if (taskFilter === 'DONE') return t.status === 'DONE';
+    return true;
+  });
+
+  const pendingCount = allTasks.filter((t) => t.status !== 'DONE').length;
+  document.getElementById('taskCountChip').textContent = `${pendingCount} aktif / ${allTasks.length}`;
+
+  if (!filtered.length) {
+    box.innerHTML = `<div class="empty-state">${taskFilter === 'DONE' ? 'Belum ada tugas selesai.' : 'Tidak ada tugas aktif saat ini.'}</div>`;
+    return;
+  }
+
+  box.innerHTML = filtered
+    .slice(0, 30)
+    .map((t) => {
+      const isDone = t.status === 'DONE';
+      const dl = getDeadlineBadge(t.deadlineIso, isDone);
+      const locHtml = t.locationOrLink
+        ? t.locationOrLink.startsWith('http')
+          ? `<a href="${esc(t.locationOrLink)}" target="_blank" rel="noopener noreferrer" class="badge badge-DRIVE" style="text-decoration:none">Buka Lampiran</a>`
+          : `<span class="badge badge-LAINNYA">${esc(t.locationOrLink)}</span>`
+        : '';
+      return `<article class="task-item urgency-${esc(t.urgency)} ${isDone ? 'is-done' : ''}">
+        <div class="task-top">
+          <div class="task-title-wrap">
+            <span class="badge badge-${esc(t.urgency)}">${esc(t.urgency)}</span>
+            <span class="task-title">${esc(t.title)}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0">
+            ${isDone
+              ? `<button class="btn-ghost btn-sm" onclick="reopenTask('${t.id}')">Buka Lagi</button>`
+              : `<button class="btn-green btn-sm" onclick="markDone('${t.id}')">Selesai</button>`}
+            <button class="btn-red btn-sm" onclick="delTask('${t.id}')">Hapus</button>
+          </div>
+        </div>
+        <div class="task-meta">
+          <span>${esc(t.groupName)}</span>
+          <span class="deadline-tag ${dl.cls}">${esc(dl.label)}</span>
+          ${locHtml}
+        </div>
+        <div class="task-summary">${esc(t.summary)}</div>
+      </article>`;
+    })
+    .join('');
 }
 
 function renderFeed() {
