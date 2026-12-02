@@ -79,10 +79,13 @@ export class WhatsAppService {
       const raw = JSON.parse(fs.readFileSync(CONTACTS_MAP_FILE, 'utf-8')) as PersistedContactsData;
       if (raw?.names) {
         for (const [jid, name] of Object.entries(raw.names)) {
-          if (jid && name) {
-            this.savedContactNames.set(jid, name);
-            this.contactJidCache.set(name.toLowerCase(), jid);
+          if (!jid || !name) continue;
+          if (jid.endsWith('@g.us')) {
+            this.groupNameCache.set(jid, name);
+            continue;
           }
+          this.savedContactNames.set(jid, name);
+          this.contactJidCache.set(name.toLowerCase(), jid);
         }
       }
       if (raw?.lidToPn) {
@@ -340,23 +343,31 @@ export class WhatsAppService {
             changed = true;
           }
 
-          const displayName = c.name || c.verifiedName || c.notify;
+          const explicitSavedName: string | undefined = c.name || c.verifiedName;
+          const notifyName: string | undefined = c.notify;
+          const displayName = explicitSavedName || notifyName;
           if (!displayName) continue;
 
-          if (id) {
-            this.savedContactNames.set(id, displayName);
-            this.contactJidCache.set(displayName.toLowerCase(), pn || id);
-            changed = true;
+          // Jangan masukkan JID grup (@g.us) ke daftar nama pengirim kontak pribadi!
+          if (id?.endsWith('@g.us')) {
+            this.groupNameCache.set(id, displayName);
+            this.contactJidCache.set(displayName.toLowerCase(), id);
+            continue;
           }
-          if (lid) {
-            this.savedContactNames.set(lid, displayName);
-            changed = true;
-          }
-          if (pn) {
-            this.savedContactNames.set(pn, displayName);
-            this.contactJidCache.set(displayName.toLowerCase(), pn);
-            changed = true;
-          }
+
+          const setContactNameSafe = (jidKey: string, targetJidForReply: string) => {
+            // Jangan timpa nama kontak HP (c.name) yang sudah tersimpan dengan notify/pushName parsial
+            if (!explicitSavedName && this.savedContactNames.has(jidKey)) return;
+            if (this.savedContactNames.get(jidKey) !== displayName) {
+              this.savedContactNames.set(jidKey, displayName);
+              this.contactJidCache.set(displayName.toLowerCase(), targetJidForReply);
+              changed = true;
+            }
+          };
+
+          if (id) setContactNameSafe(id, pn || id);
+          if (lid) setContactNameSafe(lid, pn || lid);
+          if (pn) setContactNameSafe(pn, pn);
         }
         if (changed) this.schedulePersistContacts();
       };
@@ -481,48 +492,54 @@ export class WhatsAppService {
     }
 
     const keyAny = msg.key as any;
-    const altJid: string = keyAny.remoteJidAlt || keyAny.senderPn || keyAny.participantAlt || '';
     const participantJid: string = msg.key.participant || '';
+    const senderPrimaryJid: string = isGroup ? participantJid : remoteJid;
+    const senderAltJid: string = isGroup
+      ? keyAny.participantAlt || keyAny.senderPn || ''
+      : keyAny.remoteJidAlt || keyAny.senderPn || '';
 
-    this.recordLidPnPair(remoteJid, altJid);
-    if (participantJid && altJid) {
-      this.recordLidPnPair(participantJid, altJid);
+    if (senderPrimaryJid && senderAltJid) {
+      this.recordLidPnPair(senderPrimaryJid, senderAltJid);
     }
 
     let resolvedPnJid = '';
-    if (!isGroup && remoteJid.endsWith('@lid')) {
-      resolvedPnJid = altJid.endsWith('@s.whatsapp.net')
-        ? altJid
-        : await this.resolvePhoneJidForLid(remoteJid);
-    } else if (isGroup && participantJid.endsWith('@lid')) {
-      resolvedPnJid = altJid.endsWith('@s.whatsapp.net')
-        ? altJid
-        : await this.resolvePhoneJidForLid(participantJid);
+    if (senderPrimaryJid.endsWith('@lid')) {
+      resolvedPnJid = senderAltJid.endsWith('@s.whatsapp.net')
+        ? senderAltJid
+        : await this.resolvePhoneJidForLid(senderPrimaryJid);
+    } else if (senderPrimaryJid.endsWith('@s.whatsapp.net')) {
+      resolvedPnJid = senderPrimaryJid;
     }
 
     const jidParts = Array.from(
-      new Set([remoteJid, altJid, participantJid, resolvedPnJid].filter(Boolean))
+      new Set([senderPrimaryJid, senderAltJid, resolvedPnJid].filter(Boolean))
     );
-    const combinedJid = jidParts.join(',');
+    const combinedJid = jidParts.join(',') || remoteJid;
 
+    // Untuk pesan grup, hanya cari nama milik pengirim (participant), BUKAN remoteJid grup!
     const savedName =
-      this.savedContactNames.get(remoteJid) ||
+      (senderPrimaryJid ? this.savedContactNames.get(senderPrimaryJid) : undefined) ||
       (resolvedPnJid ? this.savedContactNames.get(resolvedPnJid) : undefined) ||
-      (altJid ? this.savedContactNames.get(altJid) : undefined) ||
-      (participantJid ? this.savedContactNames.get(participantJid) : undefined);
+      (senderAltJid ? this.savedContactNames.get(senderAltJid) : undefined);
 
     let senderName =
       savedName ||
-      msg.pushName ||
-      (resolvedPnJid || participantJid || altJid || remoteJid).split('@')[0];
+      msg.pushName?.trim() ||
+      (resolvedPnJid || senderAltJid || senderPrimaryJid || remoteJid).split('@')[0];
 
     // Normalisasi nama ramah untuk VIP yang pushName-nya pendek (misal "t" -> "Tiwi")
-    if (!isGroup && !savedName) {
-      if (combinedJid.includes('82293845447')) {
-        senderName = 'Tiwi';
-      } else if (combinedJid.includes('81342589049')) {
-        senderName = 'Bunda';
-      }
+    if (combinedJid.includes('82293845447') && (!savedName || savedName.length <= 2)) {
+      senderName = 'Tiwi';
+    } else if (combinedJid.includes('81342589049') && (!savedName || savedName.length <= 2)) {
+      senderName = 'Bunda';
+    } else if (
+      msg.pushName?.trim() &&
+      senderPrimaryJid &&
+      !senderPrimaryJid.endsWith('@g.us') &&
+      !this.savedContactNames.has(senderPrimaryJid)
+    ) {
+      this.savedContactNames.set(senderPrimaryJid, msg.pushName.trim());
+      this.schedulePersistContacts();
     }
 
     const timestamp = msg.messageTimestamp
