@@ -2,9 +2,11 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   extractMessageContent,
+  GroupMetadata,
+  makeCacheableSignalKeyStore,
   normalizeMessageContent,
+  proto,
   useMultiFileAuthState,
-  fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   downloadMediaMessage,
   WAMessage,
@@ -51,11 +53,19 @@ const CONTACTS_MAP_FILE = path.resolve(process.cwd(), 'data', 'contacts-map.json
 export class WhatsAppService {
   private sock: WASocket | null = null;
   private groupNameCache = new Map<string, string>();
+  private groupMetadataCache = new Map<string, GroupMetadata>();
+  private sentMessageProtoCache = new Map<string, proto.IMessage>();
   private contactJidCache = new Map<string, string>();
   private savedContactNames = new Map<string, string>();
   private lidToPnMap = new Map<string, string>();
   private saveContactsTimer: NodeJS.Timeout | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private warmupTimer: NodeJS.Timeout | null = null;
+
+  private cachedWaVersion: [number, number, number] = [2, 3000, 1056616254];
+  private cachedWaVersionAt = 0;
+  private reconnectAttempts = 0;
+  private isShuttingDown = false;
 
   private messageCache = new Map<
     string,
@@ -161,6 +171,10 @@ export class WhatsAppService {
   }
 
   private cleanupSocket() {
+    if (this.warmupTimer) {
+      clearTimeout(this.warmupTimer);
+      this.warmupTimer = null;
+    }
     if (!this.sock) return;
     const oldSock = this.sock;
     this.sock = null;
@@ -172,6 +186,8 @@ export class WhatsAppService {
       oldSock.ev.removeAllListeners('contacts.upsert');
       oldSock.ev.removeAllListeners('contacts.update');
       oldSock.ev.removeAllListeners('messaging-history.set');
+      oldSock.ev.removeAllListeners('groups.upsert');
+      oldSock.ev.removeAllListeners('groups.update');
     } catch {}
     try {
       oldSock.ws?.close();
@@ -181,7 +197,54 @@ export class WhatsAppService {
     } catch {}
   }
 
+  public shutdown() {
+    this.isShuttingDown = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.saveContactsTimer) {
+      clearTimeout(this.saveContactsTimer);
+      this.saveContactsTimer = null;
+      try {
+        const dir = path.dirname(CONTACTS_MAP_FILE);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const payload: PersistedContactsData = {
+          names: Object.fromEntries(this.savedContactNames.entries()),
+          lidToPn: Object.fromEntries(this.lidToPnMap.entries()),
+        };
+        fs.writeFileSync(CONTACTS_MAP_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+      } catch {}
+    }
+    this.cleanupSocket();
+  }
+
+  private async resolveWaVersion(): Promise<{ version: [number, number, number]; isLatest: boolean }> {
+    const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+    if (this.cachedWaVersionAt > 0 && Date.now() - this.cachedWaVersionAt < SIX_HOURS_MS) {
+      return { version: this.cachedWaVersion, isLatest: true };
+    }
+
+    try {
+      const waWeb = await Promise.race([
+        fetchLatestWaWebVersion({}),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('fetchLatestWaWebVersion timeout')), 6000)
+        ),
+      ]);
+      if (waWeb.version && waWeb.version[2] > 1050000000) {
+        this.cachedWaVersion = waWeb.version;
+        this.cachedWaVersionAt = Date.now();
+        return { version: waWeb.version, isLatest: waWeb.isLatest };
+      }
+    } catch {}
+
+    // Gunakan versi stabil terakhir yang tersimpan (jangan pernah turun ke versi 1043857760 yang usang)
+    return { version: this.cachedWaVersion, isLatest: false };
+  }
+
   private scheduleReconnect(delayMs = 3000) {
+    if (this.isShuttingDown) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -191,6 +254,8 @@ export class WhatsAppService {
 
   public async resetSessionAndReconnect(): Promise<void> {
     console.log('🔄 [WhatsApp] Mereset sesi auth_info_baileys dan meminta QR Code baru...');
+    this.isShuttingDown = false;
+    this.reconnectAttempts = 0;
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -213,7 +278,7 @@ export class WhatsAppService {
   }
 
   public async start(): Promise<void> {
-    if (this.isConnecting) return;
+    if (this.isConnecting || this.isShuttingDown) return;
     this.isConnecting = true;
 
     try {
@@ -221,39 +286,53 @@ export class WhatsAppService {
 
       const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
       const { state, saveCreds } = await useMultiFileAuthState(authFolder);
-
-      let version: [number, number, number];
-      let isLatest = true;
-      try {
-        const waWeb = await Promise.race([
-          fetchLatestWaWebVersion({}),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('fetchLatestWaWebVersion timeout')), 6000)
-          ),
-        ]);
-        version = waWeb.version;
-        isLatest = waWeb.isLatest;
-      } catch {
-        const fallback = await fetchLatestBaileysVersion();
-        version = fallback.version;
-        isLatest = fallback.isLatest;
-      }
+      const { version, isLatest } = await this.resolveWaVersion();
 
       console.log(`[WhatsApp] Using WA Web version ${version.join('.')} (isLatest: ${isLatest})`);
 
       const logger = pino({ level: 'silent' });
       const sock = makeWASocket({
         version,
-        auth: state,
+        auth: {
+          creds: state.creds,
+          keys: makeCacheableSignalKeyStore(state.keys, logger),
+        },
         browser: Browsers.ubuntu('Chrome'),
         printQRInTerminal: false,
         markOnlineOnConnect: false, // Penting: jangan tampilkan status "Online" terus-menerus
+        syncFullHistory: false, // Matikan sync histori penuh agar RAM irit & sesi awet berbulan-bulan
+        keepAliveIntervalMs: 25_000, // Jaga koneksi WebSocket stabil melewati firewall/NAT VPS
+        connectTimeoutMs: 60_000,
+        defaultQueryTimeoutMs: 60_000,
+        retryRequestDelayMs: 500,
+        cachedGroupMetadata: async (jid) => this.groupMetadataCache.get(jid),
+        getMessage: async (key) => (key.id ? this.sentMessageProtoCache.get(key.id) : undefined),
         logger,
       });
 
       this.sock = sock;
 
       sock.ev.on('creds.update', saveCreds);
+
+      sock.ev.on('groups.upsert', (groups) => {
+        for (const g of groups) {
+          if (g.id) {
+            this.groupMetadataCache.set(g.id, g);
+            if (g.subject) this.groupNameCache.set(g.id, g.subject);
+          }
+        }
+      });
+
+      sock.ev.on('groups.update', (updates) => {
+        for (const u of updates) {
+          if (!u.id) continue;
+          if (u.subject) this.groupNameCache.set(u.id, u.subject);
+          const prev = this.groupMetadataCache.get(u.id);
+          if (prev) {
+            this.groupMetadataCache.set(u.id, { ...prev, ...u });
+          }
+        }
+      });
 
       sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
@@ -279,24 +358,24 @@ export class WhatsAppService {
         }
 
         if (connection === 'close') {
+          if (this.isShuttingDown) return;
           this.isConnecting = false;
           this.connected = false;
           const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
           const errMsg = lastDisconnect?.error?.message || String(lastDisconnect?.error || 'Terputus');
           this.lastDisconnectReason = statusCode ? `Terputus (${statusCode}): ${errMsg}` : errMsg;
 
-          const isLoggedOutOrCorrupt =
-            statusCode === DisconnectReason.loggedOut ||
-            statusCode === DisconnectReason.badSession;
-
           console.log(
             `[WhatsApp] Connection closed (code=${statusCode}): ${lastDisconnect?.error}`
           );
 
-          if (isLoggedOutOrCorrupt) {
+          // PENTING: Hanya hapus sesi auth_info_baileys jika BENAR-BENAR 401 (loggedOut dari HP)!
+          // Jangan pernah hapus sesi pada kode 500 (stream reset WA rutin tiap 1-3 jam), 408, 428, 440, 503, atau 515!
+          if (statusCode === DisconnectReason.loggedOut) {
             console.log(
-              '🔄 [WhatsApp] Perangkat dilepas dari HP / sesi kedaluwarsa. Menghapus sesi lama & membuat QR baru otomatis...'
+              '🔄 [WhatsApp] Perangkat dilepas dari HP (401 Logged Out). Menghapus sesi lama & membuat QR baru otomatis...'
             );
+            this.reconnectAttempts = 0;
             this.currentQrDataUrl = null;
             this.currentQrUpdatedAt = null;
             try {
@@ -304,11 +383,31 @@ export class WhatsAppService {
             } catch (rmErr) {
               console.warn('[WhatsApp] Gagal hapus auth_info_baileys otomatis:', rmErr);
             }
-            this.scheduleReconnect(2000);
-          } else {
-            this.scheduleReconnect(3000);
+            this.scheduleReconnect(2500);
+            return;
           }
+
+          if (statusCode === 405) {
+            // Segarkan versi WA Web tanpa menghapus kredensial sesi
+            this.cachedWaVersionAt = 0;
+          }
+
+          this.reconnectAttempts += 1;
+          let delayMs = 3000;
+          if (statusCode === DisconnectReason.restartRequired) {
+            delayMs = 1500;
+          } else if (statusCode === DisconnectReason.connectionReplaced) {
+            delayMs = 8000;
+          } else {
+            delayMs = Math.min(30_000, Math.round(2500 * Math.pow(1.6, Math.min(this.reconnectAttempts, 6))));
+          }
+
+          console.log(
+            `🔁 [WhatsApp] Menyambung ulang otomatis dalam ${Math.round(delayMs / 1000)} detik (percobaan #${this.reconnectAttempts}, sesi tetap tersimpan)...`
+          );
+          this.scheduleReconnect(delayMs);
         } else if (connection === 'open') {
+          this.reconnectAttempts = 0;
           this.isConnecting = false;
           this.connected = true;
           this.currentQrDataUrl = null;
@@ -316,7 +415,12 @@ export class WhatsAppService {
           this.lastDisconnectReason = null;
           await sock.sendPresenceUpdate('unavailable').catch(() => {});
           console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP (Mode Offline/Stealth)!\n');
-          this.warmupTargetLidMappings(sock).catch(() => {});
+
+          if (this.warmupTimer) clearTimeout(this.warmupTimer);
+          this.warmupTimer = setTimeout(() => {
+            this.warmupTimer = null;
+            this.warmupTargetLidMappings(sock).catch(() => {});
+          }, 15_000);
         }
       });
 
@@ -413,9 +517,11 @@ export class WhatsAppService {
    * Memastikan nomor HP VIP / Chat Pribadi punya pemetaan @lid <-> @s.whatsapp.net
    */
   private async warmupTargetLidMappings(sock: WASocket) {
+    if (!this.connected) return;
     const lidStore = (sock.signalRepository as any)?.lidMapping;
     if (!lidStore || typeof lidStore.getLIDForPN !== 'function') return;
 
+    const knownPns = new Set(this.lidToPnMap.values());
     const cfg = targetStore.getConfig();
     const candidates = [...(cfg.vip_emergency || []), ...(cfg.personal_chats || [])];
     for (const entry of candidates) {
@@ -423,6 +529,7 @@ export class WhatsAppService {
       if (digits.length < 9) continue;
       const normalizedDigits = digits.startsWith('08') ? `62${digits.slice(1)}` : digits;
       const pnJid = `${normalizedDigits}@s.whatsapp.net`;
+      if (knownPns.has(pnJid)) continue;
       try {
         const lid = await lidStore.getLIDForPN(pnJid);
         if (lid) {
@@ -681,8 +788,16 @@ export class WhatsAppService {
       // Simulasikan mengetik alami agar tidak terdeteksi sebagai bot instan
       await this.sock.sendPresenceUpdate('composing', targetJid).catch(() => {});
       await new Promise((r) => setTimeout(r, 2000));
-      await this.sock.sendMessage(targetJid, { text });
-      await this.sock.sendPresenceUpdate('unavailable', targetJid).catch(() => {});
+      const sentMsg = await this.sock.sendMessage(targetJid, { text });
+      if (sentMsg?.key?.id && sentMsg.message) {
+        this.sentMessageProtoCache.set(sentMsg.key.id, sentMsg.message);
+        if (this.sentMessageProtoCache.size > 200) {
+          const oldest = this.sentMessageProtoCache.keys().next().value;
+          if (oldest) this.sentMessageProtoCache.delete(oldest);
+        }
+      }
+      await this.sock.sendPresenceUpdate('paused', targetJid).catch(() => {});
+      await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
       return { ok: true };
     } catch (err: any) {
       console.error('[WhatsApp] Gagal kirim pesan WA:', err);
@@ -754,6 +869,7 @@ export class WhatsAppService {
 
     try {
       const meta = await this.sock.groupMetadata(groupJid);
+      this.groupMetadataCache.set(groupJid, meta);
       const name = meta.subject || 'Grup WhatsApp';
       this.groupNameCache.set(groupJid, name);
       return name;

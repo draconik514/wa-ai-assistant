@@ -518,7 +518,16 @@ async function main() {
     await telegramService.sendDeletedMessageAlert(groupName, senderName, originalText);
   });
 
-  // 4. Start WhatsApp Client
+  // 4. Graceful Shutdown agar sesi WA tidak bentrok (440) atau korup saat PM2 restart
+  const handleShutdown = (sig: string) => {
+    console.log(`\n🛑 [System] Menerima sinyal ${sig}, menutup koneksi WhatsApp dengan aman...`);
+    whatsAppService.shutdown();
+    setTimeout(() => process.exit(0), 400);
+  };
+  process.once('SIGINT', () => handleShutdown('SIGINT'));
+  process.once('SIGTERM', () => handleShutdown('SIGTERM'));
+
+  // 5. Start WhatsApp Client
   console.log('[System] Menghubungkan ke WhatsApp Service...');
   await whatsAppService.start();
 }
