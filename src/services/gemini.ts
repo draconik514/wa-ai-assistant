@@ -140,7 +140,9 @@ export class GeminiService {
     for (const provider of providers) {
       try {
         const result = await provider.fn();
-        if (result) return result;
+        if (result) {
+          return result.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        }
       } catch (err: any) {
         const key = provider.name === 'Gemini' ? 'gemini' : 'groq';
         aiUsageStore.recordError(key, err?.message || String(err));
@@ -449,11 +451,12 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
     senderName: string,
     messageText: string,
     options?: {
+      isBunda?: boolean;
       allowBusyOrActivityMention?: boolean;
       recentTurns?: { role: string; text: string }[];
     }
   ): Promise<string | null> {
-    const isBunda = senderName.toLowerCase().includes('bunda');
+    const isBunda = options?.isBunda ?? senderName.toLowerCase().includes('bunda');
     const activeActivity = activityStore.getActive();
     const allowBusy = options?.allowBusyOrActivityMention !== false;
     const activityContext =
@@ -491,7 +494,7 @@ Aturan WAJIB:
 6. Buat singkat 1-2 kalimat natural seperti chat WhatsApp biasa.
 `
       : `
-Anda bertindak sebagai asisten AI penuh cinta milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "${senderName}" (Tiwi).${activityContext}${historyBlock}
+Anda bertindak sebagai asisten AI penuh cinta milik "Abi" yang membalas pesan WhatsApp dari pacar kesayangan Abi bernama "Tiwi".${activityContext}${historyBlock}
 Pesan terbaru dari Tiwi:
 """
 ${messageText}
@@ -505,7 +508,19 @@ Aturan WAJIB:
 5. WAJIB akhiri kalimat paling belakang dengan persis teks: (bot abi)
 `;
 
-    return this.callAI(prompt, false, 0.45);
+    const rawReply = await this.callAI(prompt, false, 0.45);
+    if (!rawReply) return null;
+
+    let cleaned = rawReply.replace(/^["']|["']$/g, '').trim();
+    if (isBunda) {
+      cleaned = cleaned.replace(/\s*\(bot abi\)\s*/gi, '').trim();
+      return cleaned;
+    }
+
+    if (!/\(bot abi\)\s*$/i.test(cleaned)) {
+      cleaned = `${cleaned} (bot abi)`;
+    }
+    return cleaned;
   }
 
   /**

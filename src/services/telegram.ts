@@ -327,12 +327,13 @@ ${this.escapeHtml(summaryText)}
   public startCommandListener(
     onSummarizeNow: () => Promise<number>,
     onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>,
-    isWaConnected?: () => boolean
+    isWaConnected?: () => boolean,
+    onResetWa?: () => Promise<void>
   ) {
     if (!this.isConfigured()) return;
 
     this.registerMenuCommands().catch(() => {});
-    console.log('[Telegram] Command listener aktif (/status, /tugas, /selesai, /tanya, /balas, /pause, /resume, /rangkum, /list, /help)');
+    console.log('[Telegram] Command listener aktif (/status, /reset_wa, /tugas, /selesai, /tanya, /balas, /pause, /resume, /rangkum, /list, /help)');
 
     const poll = async () => {
       try {
@@ -350,7 +351,13 @@ ${this.escapeHtml(summaryText)}
             // Keamanan: Hanya respon perintah dari Chat ID pemilik
             if (String(msg.chat?.id) !== String(this.chatId)) continue;
 
-            await this.handleCommand(msg.text.trim(), onSummarizeNow, onReplyWa, isWaConnected);
+            await this.handleCommand(
+              msg.text.trim(),
+              onSummarizeNow,
+              onReplyWa,
+              isWaConnected,
+              onResetWa
+            );
           }
         }
       } catch (err) {
@@ -367,9 +374,11 @@ ${this.escapeHtml(summaryText)}
         { command: 'kegiatan', description: 'Set aktivitas sekarang (/kegiatan 30m beli air)' },
         { command: 'kegiatan_off', description: 'Hapus status aktivitas sekarang' },
         { command: 'status', description: 'Cek kesehatan VPS, RAM, Disk & koneksi WA' },
+        { command: 'reset_wa', description: 'Reset sesi WhatsApp & minta QR Code baru di Dashboard' },
         { command: 'pause', description: 'Jeda notif VIP saat lagi chattan (/pause atau /pause Tiwi)' },
         { command: 'resume', description: 'Nyalakan lagi notif VIP setelah selesai (/resume)' },
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
+        { command: 'add_tugas', description: 'Tambah tugas manual (/add_tugas 6 desember jam 14.00 mandarin)' },
         { command: 'link', description: 'Lihat / cari link penting tersimpan (/link zoom)' },
         { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
         { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
@@ -393,7 +402,8 @@ ${this.escapeHtml(summaryText)}
     text: string,
     onSummarizeNow: () => Promise<number>,
     onReplyWa?: (target: string, message: string) => Promise<{ ok: boolean; error?: string }>,
-    isWaConnected?: () => boolean
+    isWaConnected?: () => boolean,
+    onResetWa?: () => Promise<void>
   ) {
     const [cmdRaw, ...rest] = text.trim().split(/\s+/);
     const cmd = cmdRaw.toLowerCase().split('@')[0];
@@ -424,6 +434,7 @@ Kelola semua grup & kontak langsung dari Telegram:
 
 📰 <b>AKSI & TUGAS:</b>
 /tugas — Lihat semua deadline aktif
+/add_tugas <i>teks tugas &amp; tanggal</i> — Tambah tugas manual (AI otomatis baca tanggalnya!)
 /link <i>[kata kunci]</i> — Cari link Drive/Zoom/Form yang tersimpan
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
@@ -433,6 +444,7 @@ Kelola semua grup & kontak langsung dari Telegram:
 /pause <i>[Nama]</i> — Jeda notif & bot VIP saat lagi chattan langsung
 /resume <i>[Nama]</i> — Nyalakan lagi notif & bot VIP (/nyala)
 /status — Cek kesehatan VPS (RAM, Disk, Uptime & Status WA)
+/reset_wa — Reset sesi WA lama & munculkan QR baru di Web Dashboard
 /rangkum — Rangkum semua obrolan grup sekarang juga`,
         'HTML'
       );
@@ -581,6 +593,46 @@ Kelola semua grup & kontak langsung dari Telegram:
 
       await this.sendMessage(
         `🔗 <b>LINK VAULT (${results.length} Link${arg ? ` untuk "${this.escapeHtml(arg)}"` : ' Terbaru'})</b>\n\n${lines}`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/add_tugas') {
+      if (!arg) {
+        await this.sendMessage(
+          '⚠️ Contoh:\n<code>/add_tugas 6 desember jam 14.00 WIB bahasa mandarin</code>\n<code>/add_tugas besok jam 10 pagi kumpul laporan di lab</code>',
+          'HTML'
+        );
+        return;
+      }
+
+      await this.sendMessage('⏳ <i>AI sedang memproses jadwal &amp; detail tugas kamu...</i>', 'HTML');
+      const extracted = await geminiService.analyzeMessage(arg, {
+        groupName: 'Telegram Manual',
+        senderName: 'Abi',
+        timestamp: new Date(),
+      });
+
+      const newTask = taskStore.addTask({
+        type: extracted?.type || 'TUGAS_KULIAH',
+        title: extracted?.title || arg.slice(0, 65),
+        summary: extracted?.summary || arg,
+        actionRequired: extracted?.action_required || 'Kerjakan / hadiri sesuai jadwal',
+        deadlineIso: extracted?.deadline || null,
+        locationOrLink: extracted?.location_or_link || null,
+        urgency: extracted?.urgency || 'MEDIUM',
+        groupName: 'Telegram Manual',
+        sender: 'Abi',
+        messageSnippet: arg,
+      });
+
+      const dlText = newTask.deadlineIso
+        ? new Date(newTask.deadlineIso).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' })
+        : '<i>Tidak terdeteksi secara spesifik</i>';
+
+      await this.sendMessage(
+        `✅ <b>Tugas Berhasil Ditambahkan!</b>\n\n📋 <b>Judul:</b> <b>${this.escapeHtml(newTask.title)}</b>\n⏰ <b>Deadline:</b> ${dlText}\n🏷️ <b>Urgensi:</b> <code>${newTask.urgency}</code>\n\n💡 <i>Ketik /tugas untuk melihat semua daftar tugas.</i>`,
         'HTML'
       );
       return;
@@ -774,6 +826,19 @@ ${fmt(cfg.personal_chats)}
       } else {
         await this.sendMessage(`❌ <b>${this.escapeHtml(arg)}</b> tidak ditemukan. Ketik /list untuk cek nama persisnya.`, 'HTML');
       }
+      return;
+    }
+
+    if (cmd === '/reset_wa') {
+      if (!onResetWa) {
+        await this.sendMessage('⚠️ Fitur reset WA belum tersedia.', 'HTML');
+        return;
+      }
+      await this.sendMessage(
+        '🔄 <b>Mereset sesi WhatsApp lama...</b>\nSesi <code>auth_info_baileys</code> sedang dibersihkan. Silakan buka <b>Web Dashboard</b> dalam 3 detik untuk langsung scan QR Code baru!',
+        'HTML'
+      );
+      await onResetWa();
       return;
     }
 

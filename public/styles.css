@@ -485,6 +485,59 @@ button:disabled {
 .progress-fill.is-amber { background: var(--amber); }
 .progress-fill.is-rose { background: var(--rose); }
 
+/* Visual Calendar Picker */
+.cal-picker {
+  background: var(--bg-elevated, #171a21);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 14px;
+}
+.cal-presets {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.cal-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.cal-weekdays, .cal-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  text-align: center;
+}
+.cal-weekdays span {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-bottom: 4px;
+}
+.cal-day-btn {
+  padding: 6px 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.cal-day-btn:hover { background: rgba(255,255,255,0.07); }
+.cal-day-btn.is-today { border-color: var(--indigo, #818cf8); }
+.cal-day-btn.is-selected { background: var(--emerald, #10b981); color: #052e16; font-weight: 700; }
+.cal-day-btn.is-empty { pointer-events: none; opacity: 0; }
+.cal-time-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
 /* Panel / Card */
 .panel {
   background: var(--bg-surface);
@@ -921,6 +974,99 @@ button:disabled {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 10px;
+}
+
+/* WhatsApp QR Pairing Banner */
+.qr-pairing-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  margin-bottom: 16px;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.07), var(--bg-surface) 60%);
+}
+
+.qr-pairing-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.qr-pairing-badge-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.qr-pairing-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0 0 6px;
+  color: var(--text-primary);
+}
+
+.qr-steps {
+  margin: 10px 0 14px;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+
+.qr-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.qr-box-wrap {
+  width: 204px;
+  height: 204px;
+  flex-shrink: 0;
+  border-radius: 14px;
+  background: #ffffff;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+}
+
+.qr-image {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 8px;
+  display: block;
+}
+
+.qr-placeholder {
+  width: 100%;
+  height: 100%;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 12px;
+}
+
+@media (max-width: 720px) {
+  .qr-pairing-panel {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .qr-box-wrap {
+    margin: 0 auto;
+  }
 }
 
 /* Toast Notifications */

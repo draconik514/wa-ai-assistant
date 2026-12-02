@@ -1,13 +1,19 @@
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
+  extractMessageContent,
+  normalizeMessageContent,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   downloadMediaMessage,
   WAMessage,
   WASocket,
 } from '@whiskeysockets/baileys';
-import qrcode from 'qrcode-terminal';
+import qrcodeTerminal from 'qrcode-terminal';
+import QRCode from 'qrcode';
 import pino from 'pino';
+import fs from 'fs';
 import path from 'path';
 import { Boom } from '@hapi/boom';
 import { config } from '../config/env.js';
@@ -18,6 +24,8 @@ export type OnMessageHandler = (data: {
   messageText: string;
   senderName: string;
   senderJid: string;
+  combinedJid: string;
+  matchedReason?: string;
   groupName: string;
   isGroup: boolean;
   isMentioned: boolean;
@@ -33,11 +41,22 @@ export type OnDeletedHandler = (data: {
   mode: MatchMode;
 }) => Promise<void>;
 
+interface PersistedContactsData {
+  names: Record<string, string>;
+  lidToPn: Record<string, string>;
+}
+
+const CONTACTS_MAP_FILE = path.resolve(process.cwd(), 'data', 'contacts-map.json');
+
 export class WhatsAppService {
   private sock: WASocket | null = null;
   private groupNameCache = new Map<string, string>();
   private contactJidCache = new Map<string, string>();
   private savedContactNames = new Map<string, string>();
+  private lidToPnMap = new Map<string, string>();
+  private saveContactsTimer: NodeJS.Timeout | null = null;
+  private reconnectTimer: NodeJS.Timeout | null = null;
+
   private messageCache = new Map<
     string,
     { text: string; senderName: string; groupName: string; isGroup: boolean; mode: MatchMode }
@@ -46,9 +65,88 @@ export class WhatsAppService {
   private onDeletedCallback: OnDeletedHandler | null = null;
   private isConnecting = false;
   private connected = false;
+  private currentQrDataUrl: string | null = null;
+  private currentQrUpdatedAt: string | null = null;
+  private lastDisconnectReason: string | null = null;
+
+  constructor() {
+    this.loadPersistedContacts();
+  }
+
+  private loadPersistedContacts() {
+    try {
+      if (!fs.existsSync(CONTACTS_MAP_FILE)) return;
+      const raw = JSON.parse(fs.readFileSync(CONTACTS_MAP_FILE, 'utf-8')) as PersistedContactsData;
+      if (raw?.names) {
+        for (const [jid, name] of Object.entries(raw.names)) {
+          if (jid && name) {
+            this.savedContactNames.set(jid, name);
+            this.contactJidCache.set(name.toLowerCase(), jid);
+          }
+        }
+      }
+      if (raw?.lidToPn) {
+        for (const [lid, pn] of Object.entries(raw.lidToPn)) {
+          if (lid && pn) {
+            this.lidToPnMap.set(lid, pn);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[WhatsApp] Gagal memuat cache kontak tersimpan:', err);
+    }
+  }
+
+  private schedulePersistContacts() {
+    if (this.saveContactsTimer) return;
+    this.saveContactsTimer = setTimeout(() => {
+      this.saveContactsTimer = null;
+      try {
+        const dir = path.dirname(CONTACTS_MAP_FILE);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        const payload: PersistedContactsData = {
+          names: Object.fromEntries(this.savedContactNames.entries()),
+          lidToPn: Object.fromEntries(this.lidToPnMap.entries()),
+        };
+        fs.writeFileSync(CONTACTS_MAP_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+      } catch (err) {
+        console.warn('[WhatsApp] Gagal menyimpan cache kontak:', err);
+      }
+    }, 1500);
+  }
+
+  private recordLidPnPair(jidA?: string | null, jidB?: string | null) {
+    if (!jidA || !jidB) return;
+    const aIsLid = jidA.endsWith('@lid');
+    const bIsLid = jidB.endsWith('@lid');
+    const aIsPn = jidA.endsWith('@s.whatsapp.net');
+    const bIsPn = jidB.endsWith('@s.whatsapp.net');
+
+    if (aIsLid && bIsPn) {
+      if (this.lidToPnMap.get(jidA) !== jidB) {
+        this.lidToPnMap.set(jidA, jidB);
+        this.schedulePersistContacts();
+      }
+    } else if (bIsLid && aIsPn) {
+      if (this.lidToPnMap.get(jidB) !== jidA) {
+        this.lidToPnMap.set(jidB, jidA);
+        this.schedulePersistContacts();
+      }
+    }
+  }
 
   public isConnected(): boolean {
     return this.connected;
+  }
+
+  public getWaStatus() {
+    return {
+      connected: this.connected,
+      isConnecting: this.isConnecting,
+      qrDataUrl: this.currentQrDataUrl,
+      qrUpdatedAt: this.currentQrUpdatedAt,
+      lastDisconnectReason: this.lastDisconnectReason,
+    };
   }
 
   public setMessageHandler(handler: OnMessageHandler) {
@@ -59,103 +157,298 @@ export class WhatsAppService {
     this.onDeletedCallback = handler;
   }
 
+  private cleanupSocket() {
+    if (!this.sock) return;
+    const oldSock = this.sock;
+    this.sock = null;
+    try {
+      oldSock.ev.removeAllListeners('connection.update');
+      oldSock.ev.removeAllListeners('creds.update');
+      oldSock.ev.removeAllListeners('messages.upsert');
+      oldSock.ev.removeAllListeners('messages.update');
+      oldSock.ev.removeAllListeners('contacts.upsert');
+      oldSock.ev.removeAllListeners('contacts.update');
+      oldSock.ev.removeAllListeners('messaging-history.set');
+    } catch {}
+    try {
+      oldSock.ws?.close();
+    } catch {}
+    try {
+      oldSock.end(undefined);
+    } catch {}
+  }
+
+  private scheduleReconnect(delayMs = 3000) {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.start().catch((err) => console.error('[WhatsApp] Reconnect error:', err));
+    }, delayMs);
+  }
+
+  public async resetSessionAndReconnect(): Promise<void> {
+    console.log('🔄 [WhatsApp] Mereset sesi auth_info_baileys dan meminta QR Code baru...');
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.cleanupSocket();
+    this.connected = false;
+    this.isConnecting = false;
+    this.currentQrDataUrl = null;
+    this.currentQrUpdatedAt = null;
+    this.lastDisconnectReason = 'Sesi direset, sedang menyiapkan QR Code baru...';
+
+    const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
+    try {
+      fs.rmSync(authFolder, { recursive: true, force: true });
+    } catch (err) {
+      console.warn('[WhatsApp] Gagal menghapus folder auth_info_baileys:', err);
+    }
+
+    await this.start();
+  }
+
   public async start(): Promise<void> {
     if (this.isConnecting) return;
     this.isConnecting = true;
 
-    const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
-    const { state, saveCreds } = await useMultiFileAuthState(authFolder);
-    const { version, isLatest } = await fetchLatestBaileysVersion();
+    try {
+      this.cleanupSocket();
 
-    console.log(`[WhatsApp] Using Baileys version ${version.join('.')} (isLatest: ${isLatest})`);
+      const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
+      const { state, saveCreds } = await useMultiFileAuthState(authFolder);
 
-    const sock = makeWASocket({
-      version,
-      auth: state,
-      printQRInTerminal: false,
-      markOnlineOnConnect: false, // Penting: jangan tampilkan status "Online" terus-menerus
-      logger: pino({ level: 'silent' }),
-    });
-
-    this.sock = sock;
-
-    sock.ev.on('creds.update', saveCreds);
-
-    sock.ev.on('connection.update', async (update) => {
-      const { connection, lastDisconnect, qr } = update;
-
-      if (qr) {
-        console.log('\n======================================================');
-        console.log('  📱 SCAN QR CODE DI BAWAH INI DENGAN WHATSAPP ANDA:');
-        console.log('  (Buka WhatsApp di HP > Perangkat Tertaut > Tautkan)');
-        console.log('======================================================\n');
-        qrcode.generate(qr, { small: true });
+      let version: [number, number, number];
+      let isLatest = true;
+      try {
+        const waWeb = await Promise.race([
+          fetchLatestWaWebVersion({}),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('fetchLatestWaWebVersion timeout')), 6000)
+          ),
+        ]);
+        version = waWeb.version;
+        isLatest = waWeb.isLatest;
+      } catch {
+        const fallback = await fetchLatestBaileysVersion();
+        version = fallback.version;
+        isLatest = fallback.isLatest;
       }
 
-      if (connection === 'close') {
-        this.isConnecting = false;
-        this.connected = false;
-        const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
-        const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      console.log(`[WhatsApp] Using WA Web version ${version.join('.')} (isLatest: ${isLatest})`);
 
-        console.log(
-          `[WhatsApp] Connection closed due to: ${lastDisconnect?.error}, reconnecting: ${shouldReconnect}`
-        );
+      const logger = pino({ level: 'silent' });
+      const sock = makeWASocket({
+        version,
+        auth: state,
+        browser: Browsers.ubuntu('Chrome'),
+        printQRInTerminal: false,
+        markOnlineOnConnect: false, // Penting: jangan tampilkan status "Online" terus-menerus
+        logger,
+      });
 
-        if (shouldReconnect) {
-          setTimeout(() => this.start(), 3000);
-        } else {
-          console.log('[WhatsApp] Connection logged out. Hapus folder auth_info_baileys dan scan ulang.');
+      this.sock = sock;
+
+      sock.ev.on('creds.update', saveCreds);
+
+      sock.ev.on('connection.update', async (update) => {
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+          this.lastDisconnectReason = 'Menunggu scan QR Code dari HP';
+          try {
+            this.currentQrDataUrl = await QRCode.toDataURL(qr, {
+              width: 320,
+              margin: 2,
+              color: { dark: '#090a0d', light: '#ffffff' },
+            });
+            this.currentQrUpdatedAt = new Date().toISOString();
+          } catch (err) {
+            console.error('[WhatsApp] Gagal membuat gambar QR:', err);
+          }
+
+          console.log('\n======================================================');
+          console.log('  📱 SCAN QR CODE DI BAWAH INI ATAU LEWAT WEB DASHBOARD:');
+          console.log('  (Buka WhatsApp di HP > Perangkat Tertaut > Tautkan)');
+          console.log('======================================================\n');
+          qrcodeTerminal.generate(qr, { small: true });
         }
-      } else if (connection === 'open') {
-        this.isConnecting = false;
-        this.connected = true;
-        await sock.sendPresenceUpdate('unavailable').catch(() => {});
-        console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP (Mode Offline/Stealth)!\n');
-      }
-    });
 
-    const saveContacts = (contacts: any[]) => {
-      for (const c of contacts) {
-        const displayName = c.name || c.verifiedName || c.notify;
-        if (!displayName) continue;
-        if (c.id) {
-          this.savedContactNames.set(c.id, displayName);
-          this.contactJidCache.set(displayName.toLowerCase(), c.id);
-        }
-        if (c.lid) {
-          this.savedContactNames.set(c.lid, displayName);
-        }
-        if (c.phoneNumber) {
-          this.savedContactNames.set(c.phoneNumber, displayName);
-        }
-      }
-    };
+        if (connection === 'close') {
+          this.isConnecting = false;
+          this.connected = false;
+          const statusCode = (lastDisconnect?.error as Boom)?.output?.statusCode;
+          const errMsg = lastDisconnect?.error?.message || String(lastDisconnect?.error || 'Terputus');
+          this.lastDisconnectReason = statusCode ? `Terputus (${statusCode}): ${errMsg}` : errMsg;
 
-    sock.ev.on('contacts.upsert', saveContacts);
-    sock.ev.on('contacts.update', saveContacts);
+          const isLoggedOutOrCorrupt =
+            statusCode === DisconnectReason.loggedOut ||
+            statusCode === DisconnectReason.badSession;
 
-    sock.ev.on('messages.upsert', async ({ messages, type }) => {
-      if (type !== 'notify') return;
+          console.log(
+            `[WhatsApp] Connection closed (code=${statusCode}): ${lastDisconnect?.error}`
+          );
 
-      for (const msg of messages) {
-        const proto = msg.message?.protocolMessage;
-        if (proto && (proto.type === 0 || proto.type === 14) && proto.key?.id) {
-          await this.handleRevokedMessage(proto.key.id);
-          continue;
+          if (isLoggedOutOrCorrupt) {
+            console.log(
+              '🔄 [WhatsApp] Perangkat dilepas dari HP / sesi kedaluwarsa. Menghapus sesi lama & membuat QR baru otomatis...'
+            );
+            this.currentQrDataUrl = null;
+            this.currentQrUpdatedAt = null;
+            try {
+              fs.rmSync(authFolder, { recursive: true, force: true });
+            } catch (rmErr) {
+              console.warn('[WhatsApp] Gagal hapus auth_info_baileys otomatis:', rmErr);
+            }
+            this.scheduleReconnect(2000);
+          } else {
+            this.scheduleReconnect(3000);
+          }
+        } else if (connection === 'open') {
+          this.isConnecting = false;
+          this.connected = true;
+          this.currentQrDataUrl = null;
+          this.currentQrUpdatedAt = null;
+          this.lastDisconnectReason = null;
+          await sock.sendPresenceUpdate('unavailable').catch(() => {});
+          console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP (Mode Offline/Stealth)!\n');
+          this.warmupTargetLidMappings(sock).catch(() => {});
         }
-        await this.processIncomingMessage(msg);
-      }
-    });
+      });
 
-    sock.ev.on('messages.update', async (updates) => {
-      for (const u of updates) {
-        const stub = (u.update as any)?.messageStubType;
-        if ((stub === 1 || (u.update as any)?.message === null) && u.key?.id) {
-          await this.handleRevokedMessage(u.key.id);
+      const ingestContacts = (contacts: any[]) => {
+        if (!Array.isArray(contacts)) return;
+        let changed = false;
+        for (const c of contacts) {
+          const id: string | undefined = c.id;
+          const lid: string | undefined = c.lid;
+          const pn: string | undefined =
+            c.phoneNumber
+              ? c.phoneNumber.includes('@')
+                ? c.phoneNumber
+                : `${c.phoneNumber.replace(/[^0-9]/g, '')}@s.whatsapp.net`
+              : id?.endsWith('@s.whatsapp.net')
+                ? id
+                : undefined;
+
+          if (lid && pn) {
+            this.lidToPnMap.set(lid, pn);
+            changed = true;
+          } else if (id?.endsWith('@lid') && pn) {
+            this.lidToPnMap.set(id, pn);
+            changed = true;
+          }
+
+          const displayName = c.name || c.verifiedName || c.notify;
+          if (!displayName) continue;
+
+          if (id) {
+            this.savedContactNames.set(id, displayName);
+            this.contactJidCache.set(displayName.toLowerCase(), pn || id);
+            changed = true;
+          }
+          if (lid) {
+            this.savedContactNames.set(lid, displayName);
+            changed = true;
+          }
+          if (pn) {
+            this.savedContactNames.set(pn, displayName);
+            this.contactJidCache.set(displayName.toLowerCase(), pn);
+            changed = true;
+          }
         }
-      }
-    });
+        if (changed) this.schedulePersistContacts();
+      };
+
+      sock.ev.on('contacts.upsert', ingestContacts);
+      sock.ev.on('contacts.update', ingestContacts);
+      sock.ev.on('messaging-history.set', ({ contacts }) => {
+        if (contacts?.length) ingestContacts(contacts);
+      });
+
+      sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        if (type !== 'notify') return;
+
+        for (const msg of messages) {
+          const unwrapped = this.unwrapMessage(msg);
+          const proto = msg.message?.protocolMessage || unwrapped?.protocolMessage;
+          if (proto && (proto.type === 0 || proto.type === 14) && proto.key?.id) {
+            await this.handleRevokedMessage(proto.key.id);
+            continue;
+          }
+          await this.processIncomingMessage(msg);
+        }
+      });
+
+      sock.ev.on('messages.update', async (updates) => {
+        for (const u of updates) {
+          const stub = (u.update as any)?.messageStubType;
+          if ((stub === 1 || (u.update as any)?.message === null) && u.key?.id) {
+            await this.handleRevokedMessage(u.key.id);
+          }
+        }
+      });
+    } catch (err: any) {
+      this.isConnecting = false;
+      this.connected = false;
+      this.lastDisconnectReason = `Gagal inisialisasi: ${err?.message || String(err)}`;
+      console.error('[WhatsApp] Error in start():', err);
+      this.scheduleReconnect(5000);
+    }
+  }
+
+  /**
+   * Memastikan nomor HP VIP / Chat Pribadi punya pemetaan @lid <-> @s.whatsapp.net
+   */
+  private async warmupTargetLidMappings(sock: WASocket) {
+    const lidStore = (sock.signalRepository as any)?.lidMapping;
+    if (!lidStore || typeof lidStore.getLIDForPN !== 'function') return;
+
+    const cfg = targetStore.getConfig();
+    const candidates = [...(cfg.vip_emergency || []), ...(cfg.personal_chats || [])];
+    for (const entry of candidates) {
+      const digits = entry.replace(/[^0-9]/g, '');
+      if (digits.length < 9) continue;
+      const normalizedDigits = digits.startsWith('08') ? `62${digits.slice(1)}` : digits;
+      const pnJid = `${normalizedDigits}@s.whatsapp.net`;
+      try {
+        const lid = await lidStore.getLIDForPN(pnJid);
+        if (lid) {
+          this.lidToPnMap.set(lid, pnJid);
+          this.schedulePersistContacts();
+        }
+      } catch {}
+    }
+  }
+
+  private async resolvePhoneJidForLid(lidJid: string): Promise<string> {
+    if (!lidJid || !lidJid.endsWith('@lid')) return '';
+    const cached = this.lidToPnMap.get(lidJid);
+    if (cached) return cached;
+
+    const lidStore = (this.sock?.signalRepository as any)?.lidMapping;
+    if (lidStore && typeof lidStore.getPNForLID === 'function') {
+      try {
+        const pn = await lidStore.getPNForLID(lidJid);
+        if (pn) {
+          const cleanPn = pn.includes(':') ? `${pn.split(':')[0]}@s.whatsapp.net` : pn;
+          this.lidToPnMap.set(lidJid, cleanPn);
+          this.schedulePersistContacts();
+          return cleanPn;
+        }
+      } catch {}
+    }
+    return '';
+  }
+
+  private unwrapMessage(msg: WAMessage) {
+    if (!msg.message) return undefined;
+    return (
+      extractMessageContent(msg.message) ||
+      normalizeMessageContent(msg.message) ||
+      msg.message
+    );
   }
 
   private async handleRevokedMessage(msgId: string) {
@@ -187,19 +480,51 @@ export class WhatsAppService {
       groupName = await this.getGroupName(remoteJid);
     }
 
-    const altJid: string = (msg.key as any).remoteJidAlt || '';
+    const keyAny = msg.key as any;
+    const altJid: string = keyAny.remoteJidAlt || keyAny.senderPn || keyAny.participantAlt || '';
     const participantJid: string = msg.key.participant || '';
+
+    this.recordLidPnPair(remoteJid, altJid);
+    if (participantJid && altJid) {
+      this.recordLidPnPair(participantJid, altJid);
+    }
+
+    let resolvedPnJid = '';
+    if (!isGroup && remoteJid.endsWith('@lid')) {
+      resolvedPnJid = altJid.endsWith('@s.whatsapp.net')
+        ? altJid
+        : await this.resolvePhoneJidForLid(remoteJid);
+    } else if (isGroup && participantJid.endsWith('@lid')) {
+      resolvedPnJid = altJid.endsWith('@s.whatsapp.net')
+        ? altJid
+        : await this.resolvePhoneJidForLid(participantJid);
+    }
+
+    const jidParts = Array.from(
+      new Set([remoteJid, altJid, participantJid, resolvedPnJid].filter(Boolean))
+    );
+    const combinedJid = jidParts.join(',');
+
     const savedName =
       this.savedContactNames.get(remoteJid) ||
+      (resolvedPnJid ? this.savedContactNames.get(resolvedPnJid) : undefined) ||
       (altJid ? this.savedContactNames.get(altJid) : undefined) ||
       (participantJid ? this.savedContactNames.get(participantJid) : undefined);
 
-    const senderName =
+    let senderName =
       savedName ||
       msg.pushName ||
-      (participantJid || altJid || remoteJid).split('@')[0];
+      (resolvedPnJid || participantJid || altJid || remoteJid).split('@')[0];
 
-    const combinedJid = altJid ? `${remoteJid},${altJid}` : remoteJid;
+    // Normalisasi nama ramah untuk VIP yang pushName-nya pendek (misal "t" -> "Tiwi")
+    if (!isGroup && !savedName) {
+      if (combinedJid.includes('82293845447')) {
+        senderName = 'Tiwi';
+      } else if (combinedJid.includes('81342589049')) {
+        senderName = 'Bunda';
+      }
+    }
+
     const timestamp = msg.messageTimestamp
       ? new Date(Number(msg.messageTimestamp) * 1000)
       : new Date();
@@ -227,6 +552,9 @@ export class WhatsAppService {
 
     if (!text || text.trim().length === 0) return;
 
+    // Pilih JID balasan terbaik (utamakan nomor @s.whatsapp.net untuk chat pribadi jika tersedia)
+    const preferredReplyJid = !isGroup && resolvedPnJid ? resolvedPnJid : remoteJid;
+
     // Cache isi pesan di RAM untuk fitur Anti-Hapus Pesan (maksimal 500 pesan terbaru)
     if (msg.key.id) {
       this.messageCache.set(msg.key.id, {
@@ -244,7 +572,7 @@ export class WhatsAppService {
 
     // Simpan mapping nama -> JID agar perintah /balas atau auto-reply VIP selalu punya JID tujuan
     if (!isGroup) {
-      this.contactJidCache.set(senderName.toLowerCase(), remoteJid);
+      this.contactJidCache.set(senderName.toLowerCase(), preferredReplyJid);
     } else {
       this.contactJidCache.set(groupName.toLowerCase(), remoteJid);
     }
@@ -257,7 +585,9 @@ export class WhatsAppService {
         await this.onMessageCallback({
           messageText: text,
           senderName,
-          senderJid: remoteJid,
+          senderJid: preferredReplyJid,
+          combinedJid,
+          matchedReason: filterCheck.matchedReason,
           groupName,
           isGroup,
           isMentioned: mentioned,
@@ -271,16 +601,23 @@ export class WhatsAppService {
   }
 
   private checkIsMentioned(msg: WAMessage, text: string): boolean {
+    const m = this.unwrapMessage(msg);
     const contextInfo =
-      msg.message?.extendedTextMessage?.contextInfo ||
-      msg.message?.imageMessage?.contextInfo ||
-      msg.message?.videoMessage?.contextInfo;
+      m?.extendedTextMessage?.contextInfo ||
+      m?.imageMessage?.contextInfo ||
+      m?.videoMessage?.contextInfo ||
+      m?.documentMessage?.contextInfo;
 
     const mentionedJids = contextInfo?.mentionedJid || [];
     // Abaikan tag massal seperti @all (biasanya > 5 orang sekaligus)
     if (mentionedJids.length > 0 && mentionedJids.length <= 5 && this.sock?.user?.id) {
       const myNumber = this.sock.user.id.split(':')[0].split('@')[0];
-      if (mentionedJids.some((jid) => jid.includes(myNumber))) {
+      const myLid = (this.sock.user as any)?.lid?.split(':')[0]?.split('@')[0];
+      if (
+        mentionedJids.some(
+          (jid) => jid.includes(myNumber) || (myLid && jid.includes(myLid))
+        )
+      ) {
         return true;
       }
     }
@@ -294,7 +631,7 @@ export class WhatsAppService {
   }
 
   public async sendReply(targetNameOrJid: string, text: string): Promise<{ ok: boolean; error?: string }> {
-    if (!this.sock) {
+    if (!this.sock || !this.connected) {
       return { ok: false, error: 'Bot WhatsApp belum terhubung.' };
     }
 
@@ -304,7 +641,9 @@ export class WhatsAppService {
     if (clean.includes('@')) {
       targetJid = targetNameOrJid.trim();
     } else if (/^\d{8,15}$/.test(clean.replace(/[^0-9]/g, ''))) {
-      targetJid = `${clean.replace(/[^0-9]/g, '')}@s.whatsapp.net`;
+      const digits = clean.replace(/[^0-9]/g, '');
+      const normalized = digits.startsWith('08') ? `62${digits.slice(1)}` : digits;
+      targetJid = `${normalized}@s.whatsapp.net`;
     } else {
       for (const [cachedName, jid] of this.contactJidCache.entries()) {
         if (cachedName.includes(clean)) {
@@ -323,10 +662,10 @@ export class WhatsAppService {
 
     try {
       // Simulasikan mengetik alami agar tidak terdeteksi sebagai bot instan
-      await this.sock.sendPresenceUpdate('composing', targetJid);
+      await this.sock.sendPresenceUpdate('composing', targetJid).catch(() => {});
       await new Promise((r) => setTimeout(r, 2000));
       await this.sock.sendMessage(targetJid, { text });
-      await this.sock.sendPresenceUpdate('unavailable', targetJid);
+      await this.sock.sendPresenceUpdate('unavailable', targetJid).catch(() => {});
       return { ok: true };
     } catch (err: any) {
       console.error('[WhatsApp] Gagal kirim pesan WA:', err);
@@ -335,7 +674,7 @@ export class WhatsAppService {
   }
 
   private async extractMediaText(msg: WAMessage): Promise<string | null> {
-    const m = msg.message;
+    const m = this.unwrapMessage(msg);
     if (!m) return null;
 
     const audioMsg = m.audioMessage;
@@ -346,7 +685,18 @@ export class WhatsAppService {
     if (!audioMsg && !imageMsg && !isPdf) return null;
 
     try {
-      const buffer = (await downloadMediaMessage(msg, 'buffer', {})) as Buffer;
+      const normalizedMsg = { ...msg, message: m } as WAMessage;
+      const buffer = (await downloadMediaMessage(
+        normalizedMsg,
+        'buffer',
+        {},
+        this.sock
+          ? {
+              logger: pino({ level: 'silent' }),
+              reuploadRequest: this.sock.updateMediaMessage,
+            }
+          : undefined
+      )) as Buffer;
       if (!buffer || buffer.length === 0) return null;
 
       if (audioMsg) {
@@ -396,7 +746,7 @@ export class WhatsAppService {
   }
 
   private extractText(msg: WAMessage): string {
-    const m = msg.message;
+    const m = this.unwrapMessage(msg);
     if (!m) return '';
 
     return (
@@ -405,6 +755,8 @@ export class WhatsAppService {
       m.imageMessage?.caption ||
       m.videoMessage?.caption ||
       m.documentMessage?.caption ||
+      (m as any).pollCreationMessage?.name ||
+      (m as any).pollCreationMessageV3?.name ||
       ''
     );
   }

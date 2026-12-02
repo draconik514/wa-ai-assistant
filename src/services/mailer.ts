@@ -11,8 +11,13 @@ export class MailerService {
   }
 
   private init() {
-    if (!config.email.user || !config.email.pass) {
-      console.warn('[Mailer] SMTP_USER or SMTP_PASS not set. Email reminders are disabled.');
+    if (
+      !config.email.user ||
+      !config.email.pass ||
+      config.email.user.startsWith('your_') ||
+      config.email.pass.startsWith('your_')
+    ) {
+      console.warn('[Mailer] SMTP_USER atau SMTP_PASS belum dikonfigurasi. Email reminders dinonaktifkan.');
       return;
     }
 

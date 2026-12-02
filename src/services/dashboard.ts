@@ -29,12 +29,21 @@ const MIME_TYPES: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+export interface WaDashboardStatus {
+  connected: boolean;
+  isConnecting: boolean;
+  qrDataUrl: string | null;
+  qrUpdatedAt: string | null;
+  lastDisconnectReason: string | null;
+}
+
 export class DashboardService {
   private validTokens = new Set<string>();
 
   public start(
-    isWaConnected: () => boolean,
-    onSummarizeNow: () => Promise<number>
+    getWaStatus: () => WaDashboardStatus,
+    onSummarizeNow: () => Promise<number>,
+    onResetWa?: () => Promise<void>
   ) {
     const port = config.dashboard.port;
 
@@ -89,8 +98,16 @@ export class DashboardService {
 
       try {
         if (method === 'GET' && url === '/api/state') {
-          const state = await this.buildState(isWaConnected);
+          const state = await this.buildState(getWaStatus);
           this.sendJson(res, 200, state);
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/wa/reset') {
+          if (onResetWa) {
+            await onResetWa();
+          }
+          this.sendJson(res, 200, { ok: true });
           return;
         }
 
@@ -243,7 +260,7 @@ export class DashboardService {
     return true;
   }
 
-  private async buildState(isWaConnected: () => boolean) {
+  private async buildState(getWaStatus: () => WaDashboardStatus) {
     let diskInfo = 'N/A';
     if (process.platform !== 'win32') {
       try {
@@ -262,8 +279,13 @@ export class DashboardService {
       .getGroupsWithPendingMessages()
       .map((group) => ({ group, count: summaryBuffer.getCount(group) }));
 
+    const waStatus = getWaStatus();
+
     return {
-      waConnected: isWaConnected(),
+      waConnected: waStatus.connected,
+      waQrDataUrl: waStatus.qrDataUrl,
+      waQrUpdatedAt: waStatus.qrUpdatedAt,
+      waLastReason: waStatus.lastDisconnectReason,
       uptimeSec: Math.floor(process.uptime()),
       botMemMb: (process.memoryUsage().rss / 1024 / 1024).toFixed(1),
       totalMemGb: (os.totalmem() / 1024 / 1024 / 1024).toFixed(2),

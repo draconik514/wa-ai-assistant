@@ -200,12 +200,77 @@ async function manualRefresh() {
   showToast('Data dashboard disegarkan.', 'info');
 }
 
+function renderWaPairing(s) {
+  const panel = document.getElementById('waPairingPanel');
+  const qrImg = document.getElementById('waQrImg');
+  const qrPlaceholder = document.getElementById('waQrPlaceholder');
+  const statusSub = document.getElementById('waQrStatusSub');
+  const timeBadge = document.getElementById('waQrTimeBadge');
+
+  if (!panel) return;
+
+  if (s.waConnected) {
+    panel.classList.add('hidden');
+    return;
+  }
+
+  panel.classList.remove('hidden');
+
+  if (s.waLastReason) {
+    statusSub.textContent = `Status: ${s.waLastReason}. Jika QR tidak muncul atau gagal discan, klik tombol "Reset Sesi & Minta QR Baru".`;
+  } else {
+    statusSub.textContent =
+      'Sesi WhatsApp belum terhubung. Scan QR Code di samping menggunakan fitur Perangkat Tertaut di HP kamu.';
+  }
+
+  if (s.waQrDataUrl) {
+    qrImg.src = s.waQrDataUrl;
+    qrImg.classList.remove('hidden');
+    qrPlaceholder.classList.add('hidden');
+    timeBadge.textContent = s.waQrUpdatedAt
+      ? 'QR diperbarui ' +
+        new Date(s.waQrUpdatedAt).toLocaleTimeString('id-ID', {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      : 'QR siap discan';
+  } else {
+    qrImg.classList.add('hidden');
+    qrPlaceholder.classList.remove('hidden');
+    timeBadge.textContent = 'Menghubungkan ke server WA...';
+  }
+}
+
+async function resetWaSession() {
+  const btn = document.getElementById('resetWaBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await api('/api/wa/reset', { method: 'POST' });
+    showToast('Sesi lama dihapus! Menyiapkan QR Code baru...', 'info');
+    setTimeout(loadState, 1800);
+    setTimeout(loadState, 3800);
+  } catch (err) {
+    showToast(err.message || 'Gagal mereset sesi WhatsApp.', 'error');
+  } finally {
+    if (btn) setTimeout(() => (btn.disabled = false), 2500);
+  }
+}
+
+async function confirmResetWa() {
+  if (!confirm('Reset sesi WhatsApp sekarang dan minta QR Code baru untuk scan ulang?')) {
+    return;
+  }
+  await resetWaSession();
+}
+
 async function loadState() {
   try {
     const s = await api('/api/state');
     appState = s;
     showApp();
     renderTopbar(s);
+    renderWaPairing(s);
     renderActivityBar(s.activity);
     renderTelemetry(s);
     renderAiStats(s.aiUsage, s.aiModels);
@@ -213,6 +278,7 @@ async function loadState() {
     renderFeed();
     renderLinks();
     renderTargets(s.targets);
+    adjustPollInterval(s.waConnected);
   } catch {
     // handled by 401 redirect or transient error
   }
@@ -333,7 +399,111 @@ function setLinkCategory(c) {
   renderLinks();
 }
 
+let calViewDate = new Date();
+let pickedDateObj = null;
+
+function initCalendarHours() {
+  const sel = document.getElementById('calHourSelect');
+  if (!sel || sel.options.length > 0) return;
+  for (let h = 0; h < 24; h++) {
+    const val = String(h).padStart(2, '0');
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = val;
+    if (h === 14) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function toggleCalendarPicker() {
+  initCalendarHours();
+  const panel = document.getElementById('calendarPickerPanel');
+  panel.classList.toggle('hidden');
+  if (!panel.classList.contains('hidden')) {
+    renderCalendarGrid();
+  }
+}
+
+function shiftCalMonth(delta) {
+  calViewDate = new Date(calViewDate.getFullYear(), calViewDate.getMonth() + delta, 1);
+  renderCalendarGrid();
+}
+
+function pickPresetDay(offsetDays) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  pickedDateObj = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  calViewDate = new Date(pickedDateObj.getFullYear(), pickedDateObj.getMonth(), 1);
+  renderCalendarGrid();
+  updatePickedDeadline();
+}
+
+function selectCalDay(year, month, day) {
+  pickedDateObj = new Date(year, month, day);
+  renderCalendarGrid();
+  updatePickedDeadline();
+}
+
+function setQuickTime(hh, mm) {
+  initCalendarHours();
+  document.getElementById('calHourSelect').value = hh;
+  document.getElementById('calMinSelect').value = mm;
+  if (!pickedDateObj) {
+    const now = new Date();
+    pickedDateObj = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  renderCalendarGrid();
+  updatePickedDeadline();
+}
+
+function updatePickedDeadline() {
+  if (!pickedDateObj) return;
+  const hh = parseInt(document.getElementById('calHourSelect').value || '14', 10);
+  const mm = parseInt(document.getElementById('calMinSelect').value || '0', 10);
+  const full = new Date(pickedDateObj.getFullYear(), pickedDateObj.getMonth(), pickedDateObj.getDate(), hh, mm, 0);
+  document.getElementById('newTaskDeadline').value = full.toISOString();
+  document.getElementById('deadlineDisplayText').textContent = full.toLocaleString('id-ID', {
+    weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  document.getElementById('clearDeadlineBtn').classList.remove('hidden');
+}
+
+function clearPickedDeadline() {
+  pickedDateObj = null;
+  document.getElementById('newTaskDeadline').value = '';
+  document.getElementById('deadlineDisplayText').textContent = 'Pilih tanggal & jam...';
+  document.getElementById('clearDeadlineBtn').classList.add('hidden');
+  renderCalendarGrid();
+}
+
+function renderCalendarGrid() {
+  const year = calViewDate.getFullYear();
+  const month = calViewDate.getMonth();
+  const months = ['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+  document.getElementById('calMonthLabel').textContent = `${months[month]} ${year}`;
+
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const today = new Date();
+
+  let html = '';
+  for (let i = 0; i < firstDay; i++) {
+    html += '<button type="button" class="cal-day-btn is-empty"></button>';
+  }
+  for (let d = 1; d <= daysInMonth; d++) {
+    const isToday = d === today.getDate() && month === today.getMonth() && year === today.getFullYear();
+    const isSel = pickedDateObj && d === pickedDateObj.getDate() && month === pickedDateObj.getMonth() && year === pickedDateObj.getFullYear();
+    const cls = ['cal-day-btn', isToday ? 'is-today' : '', isSel ? 'is-selected' : ''].filter(Boolean).join(' ');
+    html += `<button type="button" class="${cls}" onclick="selectCalDay(${year},${month},${d})">${d}</button>`;
+  }
+  document.getElementById('calDaysGrid').innerHTML = html;
+}
+
 function openTaskModal() {
+  initCalendarHours();
+  clearPickedDeadline();
+  calViewDate = new Date();
+  document.getElementById('calendarPickerPanel').classList.add('hidden');
   document.getElementById('taskModal').classList.remove('hidden');
   setTimeout(() => document.getElementById('newTaskTitle').focus(), 20);
 }
@@ -628,5 +798,16 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+let pollIntervalId = null;
+let currentPollMs = 10000;
+
+function adjustPollInterval(waConnected) {
+  const targetMs = waConnected ? 10000 : 3500;
+  if (pollIntervalId && currentPollMs === targetMs) return;
+  if (pollIntervalId) clearInterval(pollIntervalId);
+  currentPollMs = targetMs;
+  pollIntervalId = setInterval(loadState, targetMs);
+}
+
 loadState();
-setInterval(loadState, 10000);
+adjustPollInterval(true);

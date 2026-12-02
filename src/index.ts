@@ -26,6 +26,7 @@ interface VipBatchState {
 interface TiwiDebounceState {
   senderName: string;
   senderJid: string;
+  combinedJid: string;
   texts: string[];
   timer: NodeJS.Timeout;
 }
@@ -41,7 +42,7 @@ async function handleTiwiDelayedReply() {
   tiwiDebounce = null;
   if (!state) return;
 
-  if (targetStore.isVipPaused(state.senderName, state.senderJid)) {
+  if (targetStore.isVipPaused(state.senderName, state.combinedJid || state.senderJid)) {
     console.log('⏸️ [VIP Paused] Balasan ke Tiwi dibatalkan karena mode /pause aktif.');
     return;
   }
@@ -53,6 +54,7 @@ async function handleTiwiDelayedReply() {
 
   try {
     const reply = await geminiService.generateVipAutoReply(state.senderName, combinedText, {
+      isBunda: false,
       allowBusyOrActivityMention,
       recentTurns: tiwiChatHistory.slice(-8),
     });
@@ -71,6 +73,8 @@ async function handleTiwiDelayedReply() {
           batch.autoReplySent = reply;
         }
         console.log(`   ❤️ Balasan penuh sayang terkirim ke Tiwi (mentionBusy=${allowBusyOrActivityMention}): "${reply}"`);
+      } else {
+        console.error(`   ❌ Gagal mengirim balasan ke Tiwi (${state.senderJid}): ${sent.error}`);
       }
     }
   } catch (err) {
@@ -192,8 +196,15 @@ async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
   if (msgs.length === 0) return false;
 
   console.log(`📰 [Summary] Merangkum ${msgs.length} pesan dari grup "${groupName}"...`);
-  const summary = await geminiService.summarizeGroupChat(groupName, msgs);
-  if (!summary) return false;
+  let summary = await geminiService.summarizeGroupChat(groupName, msgs);
+  if (!summary) {
+    summary =
+      `Ringkasan otomatis (cadangan karena AI sibuk):\n` +
+      msgs
+        .slice(-15)
+        .map((m) => `• ${m.sender}: ${m.text.replace(/\n+/g, ' ').slice(0, 140)}`)
+        .join('\n');
+  }
 
   const sent = await telegramService.sendGroupSummary(groupName, summary, msgs.length);
   console.log(
@@ -243,13 +254,15 @@ async function main() {
   // 1. Initialize Cron Schedulers, Web Dashboard & Telegram Command Listener
   initDailyReminderJob();
   dashboardService.start(
-    whatsAppService.isConnected.bind(whatsAppService),
-    flushAllSummaries
+    whatsAppService.getWaStatus.bind(whatsAppService),
+    flushAllSummaries,
+    whatsAppService.resetSessionAndReconnect.bind(whatsAppService)
   );
   telegramService.startCommandListener(
     flushAllSummaries,
     whatsAppService.sendReply.bind(whatsAppService),
-    whatsAppService.isConnected.bind(whatsAppService)
+    whatsAppService.isConnected.bind(whatsAppService),
+    whatsAppService.resetSessionAndReconnect.bind(whatsAppService)
   );
 
   // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
@@ -274,7 +287,17 @@ async function main() {
 
   // 2. Set Up WhatsApp Listener
   whatsAppService.setMessageHandler(async (data) => {
-    const { messageText, senderName, senderJid, groupName, isMentioned, mode, timestamp } = data;
+    const {
+      messageText,
+      senderName,
+      senderJid,
+      combinedJid,
+      matchedReason,
+      groupName,
+      isMentioned,
+      mode,
+      timestamp,
+    } = data;
 
     console.log(`\n📩 [WA Ingest] [${mode}] dari [${groupName}] ${senderName}:`);
     console.log(`   "${messageText.replace(/\n/g, ' ').slice(0, 100)}..."`);
@@ -287,19 +310,33 @@ async function main() {
 
     // MODE A: VIP DARURAT (Tiwi & Bunda) — Rangkum Telegram per 5 menit + Pauseable
     if (mode === 'VIP_EMERGENCY') {
-      if (targetStore.isVipPaused(senderName, senderJid)) {
+      const pauseCheckJid = combinedJid || senderJid;
+      if (targetStore.isVipPaused(senderName, pauseCheckJid)) {
         console.log(`⏸️ [VIP Paused] Pesan dari ${senderName} dilewati (sedang mode /pause).`);
         return;
       }
 
-      const isBunda = senderName.toLowerCase().includes('bunda');
+      const isBunda =
+        senderName.toLowerCase().includes('bunda') ||
+        (matchedReason || '').toLowerCase().includes('bunda') ||
+        pauseCheckJid.includes('81342589049');
 
-      if (!isBunda) {
+      const displayVipName = isBunda
+        ? 'Bunda'
+        : senderName.trim().length <= 2
+          ? 'Tiwi'
+          : senderName;
+
+      const isRecentForAutoReply = Date.now() - timestamp.getTime() <= 20 * 60 * 1000;
+
+      if (!isBunda && isRecentForAutoReply) {
         // KHUSUS TIWI: Tanpa jeda 5 menit! Micro-debounce 4 detik untuk gabung bubble beruntun, lalu balas penuh kasih sayang
         if (tiwiDebounce) {
           clearTimeout(tiwiDebounce.timer);
           tiwiDebounce.texts.push(messageText);
-          tiwiDebounce.senderName = senderName;
+          tiwiDebounce.senderName = displayVipName;
+          tiwiDebounce.senderJid = senderJid;
+          tiwiDebounce.combinedJid = pauseCheckJid;
           tiwiDebounce.timer = setTimeout(() => {
             handleTiwiDelayedReply().catch((err) => console.error('[Tiwi Reply] Error:', err));
           }, 4000);
@@ -307,28 +344,38 @@ async function main() {
           const timer = setTimeout(() => {
             handleTiwiDelayedReply().catch((err) => console.error('[Tiwi Reply] Error:', err));
           }, 4000);
-          tiwiDebounce = { senderName, senderJid, texts: [messageText], timer };
+          tiwiDebounce = {
+            senderName: displayVipName,
+            senderJid,
+            combinedJid: pauseCheckJid,
+            texts: [messageText],
+            timer,
+          };
         }
       }
 
       const existing = vipBatches.get(senderJid);
       if (existing) {
-        existing.messages.push({ sender: senderName, text: messageText, timestamp });
-        existing.senderName = senderName;
-        console.log(`⏳ [VIP Batch] Tambahan pesan dari ${senderName} (${existing.messages.length} pesan dalam antrean 5m).`);
+        existing.messages.push({ sender: displayVipName, text: messageText, timestamp });
+        existing.senderName = displayVipName;
+        console.log(`⏳ [VIP Batch] Tambahan pesan dari ${displayVipName} (${existing.messages.length} pesan dalam antrean 5m).`);
         return;
       }
 
       // Pesan pertama di jendela 5 menit (untuk Bunda tetap pakai cooldown 5m)
       let autoReplyText: string | null = null;
-      if (isBunda) {
+      if (isBunda && isRecentForAutoReply) {
         const now = Date.now();
         const cooldownMs = config.preferences.vipCooldownMinutes * 60 * 1000;
         const lastReplyAt = vipReplyCooldown.get(senderJid) || 0;
 
         if (now - lastReplyAt >= cooldownMs) {
           try {
-            const generatedReply = await geminiService.generateVipAutoReply(senderName, messageText);
+            const generatedReply = await geminiService.generateVipAutoReply(
+              displayVipName,
+              messageText,
+              { isBunda: true }
+            );
             if (generatedReply) {
               const sent = await whatsAppService.sendReply(senderJid, generatedReply);
               if (sent.ok) {
@@ -351,13 +398,13 @@ async function main() {
       }, batchMs);
 
       vipBatches.set(senderJid, {
-        senderName,
-        messages: [{ sender: senderName, text: messageText, timestamp }],
+        senderName: displayVipName,
+        messages: [{ sender: displayVipName, text: messageText, timestamp }],
         autoReplySent: autoReplyText,
         timer,
       });
 
-      console.log(`⏳ [VIP Batch] Pesan pertama dari ${senderName} ditampung. Rangkuman akan dikirim ke Telegram dalam ${config.preferences.vipBatchMinutes} menit.`);
+      console.log(`⏳ [VIP Batch] Pesan pertama dari ${displayVipName} ditampung. Rangkuman akan dikirim ke Telegram dalam ${config.preferences.vipBatchMinutes} menit.`);
       return;
     }
 

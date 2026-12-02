@@ -72,6 +72,40 @@
     </header>
 
     <main class="container">
+      <!-- WhatsApp QR Pairing Banner (Auto-muncul saat WA belum terhubung) -->
+      <section id="waPairingPanel" class="panel qr-pairing-panel hidden" aria-label="Tautkan Perangkat WhatsApp">
+        <div class="qr-pairing-info">
+          <div class="qr-pairing-badge-row">
+            <span class="badge badge-HIGH">Perlu Scan QR WhatsApp</span>
+            <span class="muted mono" id="waQrTimeBadge">Menyiapkan sesi...</span>
+          </div>
+          <h2 class="qr-pairing-title">Tautkan Ulang WhatsApp Bot Anda</h2>
+          <p class="muted" id="waQrStatusSub">
+            Sesi WhatsApp sedang tidak terhubung. Silakan scan kode QR di samping langsung dari HP tanpa perlu buka terminal SSH.
+          </p>
+          <ol class="qr-steps">
+            <li>Buka aplikasi <strong>WhatsApp</strong> di HP kamu</li>
+            <li>Ketuk menu <strong>Perangkat Tertaut</strong> &rarr; <strong>Tautkan Perangkat</strong></li>
+            <li>Arahkan kamera HP ke kotak <strong>QR Code</strong> di sebelah kanan</li>
+          </ol>
+          <div class="qr-actions">
+            <button type="button" class="btn-amber btn-sm" id="resetWaBtn" onclick="resetWaSession()">
+              Reset Sesi &amp; Minta QR Baru
+            </button>
+            <button type="button" class="btn-ghost btn-sm" onclick="manualRefresh()">
+              Cek Status Sekarang
+            </button>
+          </div>
+        </div>
+        <div class="qr-box-wrap">
+          <div id="waQrPlaceholder" class="qr-placeholder">
+            <span class="pulse-dot"></span>
+            <span class="mono" style="font-size: 12px;">Menyiapkan QR Code...</span>
+          </div>
+          <img id="waQrImg" class="qr-image hidden" alt="QR Code Tautkan WhatsApp" />
+        </div>
+      </section>
+
       <!-- Active Activity Banner -->
       <section id="activityBar" class="activity-bar" aria-label="Status Kegiatan Saat Ini">
         <div class="activity-info">
@@ -91,9 +125,12 @@
       <!-- Telemetry Strip -->
       <section class="telemetry-grid" aria-label="Telemetri Sistem">
         <article class="metric-card">
-          <div class="metric-head"><span>Koneksi WhatsApp</span><span class="mono" id="stTz">-</span></div>
+          <div class="metric-head">
+            <span>Koneksi WhatsApp</span>
+            <button type="button" class="btn-ghost" style="padding: 2px 7px; font-size: 11px;" onclick="confirmResetWa()" title="Reset sesi WA dan buat QR baru">Reset WA</button>
+          </div>
           <div class="metric-val" id="stWa">-</div>
-          <div class="metric-sub mono" id="stUp">Uptime: -</div>
+          <div class="metric-sub mono"><span id="stUp">Uptime: -</span> • <span id="stTz">-</span></div>
         </article>
 
         <article class="metric-card">
@@ -219,8 +256,49 @@
             </select>
           </div>
           <div class="form-field">
-            <label for="newTaskDeadline">Deadline (Opsional)</label>
-            <input id="newTaskDeadline" type="datetime-local" />
+            <label>Deadline (Opsional)</label>
+            <input id="newTaskDeadline" type="hidden" />
+            <div style="display: flex; gap: 6px;">
+              <button type="button" id="deadlinePickerBtn" class="btn-ghost" style="flex: 1; justify-content: space-between; text-align: left;" onclick="toggleCalendarPicker()">
+                <span id="deadlineDisplayText">Pilih tanggal &amp; jam...</span>
+                <span style="opacity: .7;">📅</span>
+              </button>
+              <button type="button" id="clearDeadlineBtn" class="btn-ghost btn-sm hidden" onclick="clearPickedDeadline()" title="Hapus deadline">✕</button>
+            </div>
+          </div>
+        </div>
+        <!-- Visual Calendar & Time Picker -->
+        <div id="calendarPickerPanel" class="cal-picker hidden">
+          <div class="cal-presets">
+            <button type="button" class="filter-tab" onclick="pickPresetDay(0)">Hari Ini</button>
+            <button type="button" class="filter-tab" onclick="pickPresetDay(1)">Besok</button>
+            <button type="button" class="filter-tab" onclick="pickPresetDay(2)">Lusa</button>
+          </div>
+          <div class="cal-nav">
+            <button type="button" class="btn-ghost btn-sm" onclick="shiftCalMonth(-1)">‹</button>
+            <strong id="calMonthLabel" style="font-size: 13.5px;"></strong>
+            <button type="button" class="btn-ghost btn-sm" onclick="shiftCalMonth(1)">›</button>
+          </div>
+          <div class="cal-weekdays">
+            <span>Min</span><span>Sen</span><span>Sel</span><span>Rab</span><span>Kam</span><span>Jum</span><span>Sab</span>
+          </div>
+          <div id="calDaysGrid" class="cal-days"></div>
+          <div class="cal-time-row">
+            <span class="muted" style="font-size: 12px;">Jam:</span>
+            <select id="calHourSelect" onchange="updatePickedDeadline()" style="width: auto; padding: 5px 8px; margin: 0;"></select>
+            <span>:</span>
+            <select id="calMinSelect" onchange="updatePickedDeadline()" style="width: auto; padding: 5px 8px; margin: 0;">
+              <option value="00">00</option>
+              <option value="15">15</option>
+              <option value="30">30</option>
+              <option value="45">45</option>
+              <option value="59">59</option>
+            </select>
+            <div style="display: flex; gap: 4px; margin-left: auto; flex-wrap: wrap;">
+              <button type="button" class="filter-tab" onclick="setQuickTime('08','00')">08:00</button>
+              <button type="button" class="filter-tab" onclick="setQuickTime('14','00')">14:00</button>
+              <button type="button" class="filter-tab" onclick="setQuickTime('23','59')">23:59</button>
+            </div>
           </div>
         </div>
         <div class="form-field">
