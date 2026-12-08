@@ -437,6 +437,8 @@ Kelola semua grup & kontak langsung dari Telegram:
 /add_tugas <i>teks tugas &amp; tanggal</i> — Tambah tugas manual (AI otomatis baca tanggalnya!)
 /link <i>[kata kunci]</i> — Cari link Drive/Zoom/Form yang tersimpan
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
+/hapus_tugas <i>nomor|all</i> — Hapus 1 tugas atau semua tugas (/hapus_tugas all)
+/hapus_semua_tugas — Hapus seluruh tugas sekaligus (/clear_tugas)
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
 /kegiatan <i>[durasi/jam] [aktivitas]</i> — Set kegiatan saat lagi off (misal: /kegiatan 30m beli air di luar)
@@ -661,9 +663,61 @@ Kelola semua grup & kontak langsung dari Telegram:
       });
 
       await this.sendMessage(
-        `📝 <b>DAFTAR TUGAS & DEADLINE AKTIF (${active.length})</b>\n${body}\n💡 <i>Ketik <code>/selesai 1</code> untuk menandai tugas nomor 1 sudah selesai.</i>`,
+        `📝 <b>DAFTAR TUGAS & DEADLINE AKTIF (${active.length})</b>\n${body}\n💡 <i>Ketik <code>/selesai 1</code> untuk menandai selesai, <code>/hapus_tugas 1</code> untuk hapus 1 tugas, atau <code>/hapus_semua_tugas</code> untuk hapus semua tugas.</i>`,
         'HTML'
       );
+      return;
+    }
+
+    const normalizedArg = arg.toLowerCase();
+    const isClearAllTaskCmd =
+      cmd === '/hapus_semua_tugas' ||
+      cmd === '/hapus_all_task' ||
+      cmd === '/hapus_all_tasks' ||
+      cmd === '/clear_tugas' ||
+      cmd === '/clear_tasks' ||
+      (cmd === '/hapus_tugas' && (normalizedArg === 'all' || normalizedArg === 'semua'));
+
+    if (isClearAllTaskCmd) {
+      const deletedCount = taskStore.clearAll();
+      if (deletedCount === 0) {
+        await this.sendMessage('ℹ️ <b>Daftar tugas sudah kosong</b> (tidak ada tugas untuk dihapus).', 'HTML');
+      } else {
+        await this.sendMessage(
+          `🗑️ <b>Semua tugas berhasil dihapus!</b>\nTotal <b>${deletedCount} tugas</b> telah dibersihkan dari daftar.`,
+          'HTML'
+        );
+      }
+      return;
+    }
+
+    if (cmd === '/hapus_tugas') {
+      if (!normalizedArg) {
+        await this.sendMessage(
+          '⚠️ Contoh:\n• <code>/hapus_tugas 1</code> (hapus tugas nomor 1)\n• <code>/hapus_tugas all</code> (hapus semua tugas)\n• <code>/hapus_semua_tugas</code>',
+          'HTML'
+        );
+        return;
+      }
+
+      const idx = parseInt(arg, 10);
+      if (isNaN(idx) || idx < 1) {
+        await this.sendMessage(
+          '⚠️ Format tidak valid. Gunakan <code>/hapus_tugas 1</code> atau <code>/hapus_tugas all</code>.',
+          'HTML'
+        );
+        return;
+      }
+
+      const deletedTask = taskStore.deleteByIndex(idx);
+      if (deletedTask) {
+        await this.sendMessage(
+          `🗑️ Tugas #${idx} (<b>${this.escapeHtml(deletedTask.title)}</b>) berhasil dihapus dari daftar.`,
+          'HTML'
+        );
+      } else {
+        await this.sendMessage(`❌ Tugas nomor ${idx} tidak ditemukan. Ketik /tugas untuk melihat daftarnya.`, 'HTML');
+      }
       return;
     }
 

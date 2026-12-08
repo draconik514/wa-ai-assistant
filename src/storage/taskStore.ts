@@ -82,6 +82,22 @@ export class TaskStore {
     return this.updateTask(target.id, { status: 'DONE' });
   }
 
+  public deleteByIndex(index1Based: number): TaskItem | null {
+    const active = this.getActivePending();
+    if (index1Based < 1 || index1Based > active.length) return null;
+    const target = active[index1Based - 1];
+    this.deleteTask(target.id);
+    return target;
+  }
+
+  public clearAll(): number {
+    const count = this.tasks.length;
+    if (count === 0) return 0;
+    this.tasks = [];
+    this.save();
+    return count;
+  }
+
   public getUpcomingDeadlines(daysAhead: number = 7): TaskItem[] {
     const now = new Date();
     const future = new Date(now.getTime() + daysAhead * 24 * 60 * 60 * 1000);
