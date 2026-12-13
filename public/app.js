@@ -1105,8 +1105,8 @@ async function delFinanceTx(id) {
 
 async function clearAllFinance() {
   if (!confirm('Hapus seluruh riwayat transaksi keuangan?')) return;
-  await api('/api/finance/transactions', { method: 'DELETE' });
-  showToast('Semua riwayat transaksi dihapus.', 'info');
+  const res = await api('/api/finance/transactions', { method: 'DELETE' });
+  showToast(res.deleted > 0 ? `Semua riwayat transaksi dihapus (${res.deleted} item).` : 'Riwayat transaksi sudah kosong.', 'info');
   await loadState();
 }
 
