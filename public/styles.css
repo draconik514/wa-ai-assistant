@@ -1323,6 +1323,13 @@ body {
   font-size: 12px;
 }
 
+.csv-export-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 @media (max-width: 640px) {
   .topbar {
     padding: 12px 16px;
