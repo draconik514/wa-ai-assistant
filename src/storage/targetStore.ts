@@ -26,6 +26,10 @@ export interface TargetConfig {
   allow_all_personal_chats: boolean;
   // Daftar VIP yang sedang di-pause sementara (isi ["*"] untuk pause semua VIP)
   paused_vips?: string[];
+  // Grup santai / hobi / tambahan (rangkuman tetap mencakup info menarik di luar kuliah, misal BagiProject)
+  casual_summary_groups?: string[];
+  // Nomor WA milik sendiri untuk auto-backup sandi & rahasia (self-chat)
+  self_vault_number?: string;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -41,6 +45,8 @@ export class TargetStore {
     senders_in_groups: ['*'],
     allow_all_personal_chats: false,
     paused_vips: [],
+    casual_summary_groups: ['BagiProject'],
+    self_vault_number: '6282227269424',
   };
 
   constructor() {
@@ -79,6 +85,34 @@ export class TargetStore {
 
   public getConfig(): TargetConfig {
     return this.config;
+  }
+
+  public isCasualGroup(groupName: string): boolean {
+    const list = this.config.casual_summary_groups || [];
+    return Boolean(this.matchesAny(list, groupName, ''));
+  }
+
+  public setGroupStyle(groupName: string, style: 'academic' | 'casual'): void {
+    if (!this.config.casual_summary_groups) this.config.casual_summary_groups = [];
+    const low = groupName.trim().toLowerCase();
+    this.config.casual_summary_groups = this.config.casual_summary_groups.filter(
+      (g) => g.trim().toLowerCase() !== low
+    );
+    if (style === 'casual') {
+      this.config.casual_summary_groups.push(groupName.trim());
+    }
+    this.save();
+  }
+
+  public getSelfVaultNumber(): string {
+    const raw = (this.config.self_vault_number || '6282227269424').replace(/[^0-9]/g, '');
+    return raw.startsWith('0') ? '62' + raw.slice(1) : raw;
+  }
+
+  public setSelfVaultNumber(num: string): void {
+    const digits = num.replace(/[^0-9]/g, '');
+    this.config.self_vault_number = digits.startsWith('0') ? '62' + digits.slice(1) : digits;
+    this.save();
   }
 
   private matchesAny(list: string[], name: string, jid: string): string | undefined {

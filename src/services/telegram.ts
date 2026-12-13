@@ -5,6 +5,9 @@ import { linkStore } from '../storage/linkStore.js';
 import { activityStore } from '../storage/activityStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
+import { financeStore } from '../storage/financeStore.js';
+import { scheduleStore, DAY_NAMES_ID } from '../storage/scheduleStore.js';
+import { materialStore } from '../storage/materialStore.js';
 import { geminiService, VipAnalysis } from './gemini.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -71,24 +74,133 @@ export class TelegramService {
     }
   }
 
+  private splitMessage(text: string, maxLen = 3800): string[] {
+    if (text.length <= maxLen) return [text];
+    const chunks: string[] = [];
+    let remaining = text;
+    while (remaining.length > maxLen) {
+      let splitIdx = remaining.lastIndexOf('\n', maxLen);
+      if (splitIdx < Math.floor(maxLen * 0.4)) {
+        splitIdx = remaining.lastIndexOf(' ', maxLen);
+      }
+      if (splitIdx <= 0) splitIdx = maxLen;
+      chunks.push(remaining.slice(0, splitIdx).trim());
+      remaining = remaining.slice(splitIdx).trim();
+    }
+    if (remaining.length > 0) chunks.push(remaining);
+    return chunks;
+  }
+
   public async sendMessage(text: string, parseMode: 'Markdown' | 'HTML' = 'HTML'): Promise<boolean> {
     if (!this.isConfigured()) {
       console.warn('[Telegram] TELEGRAM_BOT_TOKEN atau TELEGRAM_CHAT_ID belum dikonfigurasi.');
       return false;
     }
 
-    const data = await this.callApi<{ ok: boolean; description?: string }>('sendMessage', {
-      chat_id: this.chatId,
-      text,
-      parse_mode: parseMode,
-      disable_web_page_preview: true,
+    const chunks = this.splitMessage(text, 3800);
+    let allOk = true;
+
+    for (const chunk of chunks) {
+      let data = await this.callApi<{ ok: boolean; description?: string }>('sendMessage', {
+        chat_id: this.chatId,
+        text: chunk,
+        parse_mode: parseMode,
+        disable_web_page_preview: true,
+      });
+
+      // Fallback plain text jika pemecahan chunk memotong tag HTML
+      if (!data?.ok && data?.description?.toLowerCase().includes('parse entities')) {
+        const plain = chunk.replace(/<[^>]+>/g, '');
+        data = await this.callApi<{ ok: boolean; description?: string }>('sendMessage', {
+          chat_id: this.chatId,
+          text: plain,
+          disable_web_page_preview: true,
+        });
+      }
+
+      if (!data?.ok) {
+        if (data?.description) console.error('[Telegram] API Error:', data.description);
+        allOk = false;
+      }
+    }
+    return allOk;
+  }
+
+  private async downloadTelegramFile(fileId: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
+    try {
+      const info = await this.callApi<{ ok: boolean; result?: { file_path?: string } }>('getFile', {
+        file_id: fileId,
+      });
+      const filePath = info?.result?.file_path;
+      if (!info?.ok || !filePath) return null;
+      const fileUrl = `https://api.telegram.org/file/bot${this.botToken}/${filePath}`;
+      const res = await fetch(fileUrl);
+      if (!res.ok) return null;
+      const arrBuf = await res.arrayBuffer();
+      const mimeType = filePath.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
+      return { buffer: Buffer.from(arrBuf), mimeType };
+    } catch (err) {
+      console.error('[Telegram] Error downloading file:', err);
+      return null;
+    }
+  }
+
+  private formatRp(amount: number): string {
+    return 'Rp ' + Math.round(amount).toLocaleString('id-ID');
+  }
+
+  private async handleReceiptPhoto(fileId: string, caption?: string): Promise<void> {
+    await this.sendMessage('🧾 <i>AI sedang menganalisis foto struk / bukti QRIS kamu...</i>', 'HTML');
+    const file = await this.downloadTelegramFile(fileId);
+    if (!file) {
+      await this.sendMessage('❌ Gagal mengunduh foto dari Telegram. Coba kirim ulang ya.', 'HTML');
+      return;
+    }
+
+    const parsed = await geminiService.analyzeReceiptImage(file.buffer, file.mimeType, caption);
+    if (!parsed) {
+      await this.sendMessage(
+        '⚠️ AI tidak mendeteksi nominal struk/QRIS di foto ini. Kalau mau catat manual, ketik <code>/catat 25k makan siang</code> atau <code>/masuk 500k kiriman</code>.',
+        'HTML'
+      );
+      return;
+    }
+
+    const tx = financeStore.addTransaction({
+      type: parsed.type,
+      amount: parsed.amount,
+      category: parsed.category,
+      title: parsed.title,
+      merchant: parsed.merchant || null,
+      paymentMethod: parsed.paymentMethod || 'QRIS/Struk',
+      items: parsed.items || [],
+      dateIso: parsed.dateIso || new Date().toISOString(),
+      source: 'Telegram',
+      notes: parsed.notes || caption || null,
     });
 
-    if (!data?.ok) {
-      if (data?.description) console.error('[Telegram] API Error:', data.description);
-      return false;
-    }
-    return true;
+    const summary = financeStore.getSummary();
+    const isIncome = tx.type === 'INCOME';
+    const itemsBlock =
+      tx.items && tx.items.length > 0
+        ? `\n📦 <b>Rincian Item:</b>\n${tx.items.slice(0, 8).map((i) => `• ${this.escapeHtml(i)}`).join('\n')}`
+        : '';
+    const budgetWarn =
+      !isIncome && summary.weeklyBudgetPct >= 80
+        ? `\n\n⚠️ <b>PERINGATAN BUDGET:</b> Pengeluaran minggu ini sudah <b>${summary.weeklyBudgetPct}%</b> dari batas (${this.formatRp(summary.week.expense)} / ${this.formatRp(summary.config.weeklyBudget)})!`
+        : '';
+
+    await this.sendMessage(
+      `${isIncome ? '💰 <b>PEMASUKAN TERCATAT (STRUK/BUKTI)</b>' : '💸 <b>PENGELUARAN TERCATAT (STRUK/QRIS)</b>'}
+
+🏷️ <b>Judul:</b> ${this.escapeHtml(tx.title)}
+💵 <b>Nominal:</b> <b>${this.formatRp(tx.amount)}</b>
+📂 <b>Kategori:</b> <code>${this.escapeHtml(tx.category)}</code>
+${tx.merchant ? `🏪 <b>Merchant:</b> ${this.escapeHtml(tx.merchant)}\n` : ''}${tx.paymentMethod ? `💳 <b>Metode:</b> ${this.escapeHtml(tx.paymentMethod)}` : ''}${itemsBlock}
+
+📊 <i>Pengeluaran hari ini: ${this.formatRp(summary.today.expense)} | Bulan ini: ${this.formatRp(summary.month.expense)}</i>${budgetWarn}`,
+      'HTML'
+    );
   }
 
   public async sendTaskAlert(task: TaskItem, googleCalendarLink?: string): Promise<boolean> {
@@ -346,10 +458,19 @@ ${this.escapeHtml(summaryText)}
           for (const update of res.result) {
             this.lastUpdateId = Math.max(this.lastUpdateId, update.update_id);
             const msg = update.message;
-            if (!msg || !msg.text) continue;
+            if (!msg) continue;
 
             // Keamanan: Hanya respon perintah dari Chat ID pemilik
             if (String(msg.chat?.id) !== String(this.chatId)) continue;
+
+            // Foto Struk Belanja / Screenshot QRIS masuk di Telegram
+            if (Array.isArray(msg.photo) && msg.photo.length > 0) {
+              const largest = msg.photo[msg.photo.length - 1];
+              await this.handleReceiptPhoto(largest.file_id, msg.caption?.trim());
+              continue;
+            }
+
+            if (!msg.text) continue;
 
             await this.handleCommand(
               msg.text.trim(),
@@ -379,6 +500,13 @@ ${this.escapeHtml(summaryText)}
         { command: 'resume', description: 'Nyalakan lagi notif VIP setelah selesai (/resume)' },
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
         { command: 'add_tugas', description: 'Tambah tugas manual (/add_tugas 6 desember jam 14.00 mandarin)' },
+        { command: 'jadwal', description: 'Lihat jadwal kuliah hari ini & minggu ini' },
+        { command: 'materi', description: 'Cari materi & ringkasan kuliah (/materi algoritma)' },
+        { command: 'catat', description: 'Catat pengeluaran cepat (/catat 25k makan siang)' },
+        { command: 'masuk', description: 'Catat pemasukan cepat (/masuk 500k kiriman ortu)' },
+        { command: 'keuangan', description: 'Rekap keuangan harian, bulanan & tahunan' },
+        { command: 'budget', description: 'Atur batas budget (/budget 350000 1500000)' },
+        { command: 'mode_grup', description: 'Set mode grup (Nama -> akademik | santai)' },
         { command: 'link', description: 'Lihat / cari link penting tersimpan (/link zoom)' },
         { command: 'selesai', description: 'Tandai tugas selesai (/selesai 1 atau /selesai all)' },
         { command: 'hapus_tugas', description: 'Hapus 1 atau semua tugas (/hapus_tugas 1 | all)' },
@@ -441,6 +569,13 @@ Kelola semua grup & kontak langsung dari Telegram:
 /selesai <i>nomor</i> — Tandai tugas selesai (misal: /selesai 1)
 /hapus_tugas <i>nomor|all</i> — Hapus 1 tugas atau semua tugas (/hapus_tugas all)
 /hapus_semua_tugas — Hapus seluruh tugas sekaligus (/clear_tugas)
+/jadwal — Lihat jadwal kuliah hari ini & minggu ini
+/materi <i>[matkul]</i> — Cari ringkasan materi kuliah tersimpan
+/catat <i>nominal keterangan</i> — Catat pengeluaran (atau kirim foto struk/QRIS langsung!)
+/masuk <i>nominal keterangan</i> — Catat pemasukan harian
+/keuangan — Lihat rekap pemasukan/pengeluaran harian, bulanan & tahunan
+/budget <i>mingguan [bulanan]</i> — Set batas budget pengeluaran
+/mode_grup <i>Nama -&gt; akademik | santai</i> — Pisahkan grup kuliah vs grup hobi/santai
 /tanya <i>pertanyaan</i> — Tanya AI tentang tugas atau obrolan terbaru
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
 /kegiatan <i>[durasi/jam] [aktivitas]</i> — Set kegiatan saat lagi off (misal: /kegiatan 30m beli air di luar)
@@ -756,6 +891,179 @@ Kelola semua grup & kontak langsung dari Telegram:
       } else {
         await this.sendMessage(`❌ Tugas nomor ${idx} tidak ditemukan. Ketik /tugas untuk melihat daftarnya.`, 'HTML');
       }
+      return;
+    }
+
+    if (cmd === '/catat' || cmd === '/masuk') {
+      const defaultType = cmd === '/masuk' ? 'INCOME' : 'EXPENSE';
+      if (!arg) {
+        await this.sendMessage(
+          cmd === '/masuk'
+            ? '⚠️ Contoh: <code>/masuk 500k kiriman orang tua</code>'
+            : '⚠️ Contoh: <code>/catat 25k kopi + makan siang</code>\n💡 <i>Kamu juga bisa langsung kirim FOTO struk belanja atau screenshot QRIS ke chat ini!</i>',
+          'HTML'
+        );
+        return;
+      }
+
+      const parsed = await geminiService.parseFinanceText(arg, defaultType);
+      if (!parsed || parsed.amount <= 0) {
+        await this.sendMessage('⚠️ Nominal tidak terdeteksi. Contoh: <code>/catat 25000 makan siang</code> atau <code>/catat 25k kopi</code>.', 'HTML');
+        return;
+      }
+
+      const tx = financeStore.addTransaction({
+        type: parsed.type,
+        amount: parsed.amount,
+        category: parsed.category,
+        title: parsed.title,
+        paymentMethod: parsed.paymentMethod || null,
+        source: 'Telegram',
+      });
+
+      const sum = financeStore.getSummary();
+      const warn =
+        tx.type === 'EXPENSE' && sum.weeklyBudgetPct >= 80
+          ? `\n\n⚠️ <b>Budget Mingguan sudah ${sum.weeklyBudgetPct}%!</b> (${this.formatRp(sum.week.expense)} / ${this.formatRp(sum.config.weeklyBudget)})`
+          : '';
+
+      await this.sendMessage(
+        `${tx.type === 'INCOME' ? '💰 <b>Pemasukan Tercatat!</b>' : '💸 <b>Pengeluaran Tercatat!</b>'}\n📌 <b>${this.escapeHtml(tx.title)}</b>\n💵 <b>${this.formatRp(tx.amount)}</b> [<code>${this.escapeHtml(tx.category)}</code>]\n📊 <i>Hari ini: ${this.formatRp(sum.today.expense)} | Bulan ini: ${this.formatRp(sum.month.expense)}</i>${warn}`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/budget') {
+      const nums = arg.split(/\s+/).map((x) => parseInt(x.replace(/[^0-9]/g, ''), 10)).filter((n) => !isNaN(n) && n > 0);
+      if (nums.length === 0) {
+        const cfg = financeStore.getConfig();
+        await this.sendMessage(
+          `💳 <b>BATAS BUDGET SAAT INI</b>\n• Mingguan: <b>${this.formatRp(cfg.weeklyBudget)}</b>\n• Bulanan: <b>${this.formatRp(cfg.monthlyBudget)}</b>\n\nUbah dengan: <code>/budget 350000 1500000</code>`,
+          'HTML'
+        );
+        return;
+      }
+      const updated = financeStore.setBudget(nums[0], nums[1]);
+      await this.sendMessage(
+        `✅ <b>Budget Diperbarui!</b>\n• Mingguan: <b>${this.formatRp(updated.weeklyBudget)}</b>\n• Bulanan: <b>${this.formatRp(updated.monthlyBudget)}</b>`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/keuangan') {
+      const s = financeStore.getSummary();
+      const catLines = Object.entries(s.categoryExpensesMonth)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 6)
+        .map(([k, v]) => `• ${this.escapeHtml(k)}: <b>${this.formatRp(v)}</b>`)
+        .join('\n');
+
+      await this.sendMessage(
+        `📊 <b>RINGKASAN KEUANGAN KAMU</b>
+
+📅 <b>Hari Ini:</b>
+• Masuk: ${this.formatRp(s.today.income)} | Keluar: <b>${this.formatRp(s.today.expense)}</b>
+
+🗓️ <b>Minggu Ini:</b>
+• Keluar: <b>${this.formatRp(s.week.expense)}</b> / ${this.formatRp(s.config.weeklyBudget)} (<b>${s.weeklyBudgetPct}%</b>)
+• Sisa Budget Mingguan: <b>${this.formatRp(s.weeklyBudgetRemaining)}</b>
+
+📆 <b>Bulan Ini:</b>
+• Masuk: ${this.formatRp(s.month.income)} | Keluar: <b>${this.formatRp(s.month.expense)}</b>
+• Saldo Bersih Bulan Ini: <b>${this.formatRp(s.month.net)}</b>
+
+📈 <b>Tahun Ini:</b>
+• Total Masuk: ${this.formatRp(s.year.income)}
+• Total Keluar: <b>${this.formatRp(s.year.expense)}</b>
+• Net Tahun Ini: <b>${this.formatRp(s.year.net)}</b>
+
+🏷️ <b>Kategori Pengeluaran Bulan Ini:</b>
+${catLines || '<i>Belum ada transaksi bulan ini.</i>'}`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/jadwal') {
+      const todayItems = scheduleStore.getToday();
+      const allItems = scheduleStore.getAll();
+      const todayStr = scheduleStore.getTodayDateStr();
+      const todayLabel = DAY_NAMES_ID[new Date().getDay()];
+
+      if (allItems.length === 0) {
+        await this.sendMessage(
+          '🎓 <b>Jadwal kuliah masih kosong.</b>\nTambahkan jadwal kuliah mingguan kamu di <b>Web Dashboard → Tab Akademik</b> ya!',
+          'HTML'
+        );
+        return;
+      }
+
+      const fmtToday =
+        todayItems.length > 0
+          ? todayItems
+              .map((s, i) => {
+                const ov =
+                  s.overrideDate === todayStr && s.overrideStatus && s.overrideStatus !== 'NORMAL'
+                    ? ` ⚠️ [${s.overrideStatus}: ${this.escapeHtml(s.overrideNote || '')}]`
+                    : '';
+                return `${i + 1}. <b>${s.startTime}-${s.endTime}</b> — <b>${this.escapeHtml(s.course)}</b>\n   📍 ${this.escapeHtml(s.room || '-')} | 👨‍🏫 ${this.escapeHtml(s.lecturer || '-')}${ov}`;
+              })
+              .join('\n')
+          : '<i>Tidak ada jadwal kelas hari ini.</i>';
+
+      const weeklyLines = allItems
+        .map((s) => `• <b>${DAY_NAMES_ID[s.dayOfWeek]} ${s.startTime}</b> — ${this.escapeHtml(s.course)} (${this.escapeHtml(s.room || '-')})`)
+        .join('\n');
+
+      await this.sendMessage(
+        `🎓 <b>JADWAL KULIAH HARI INI (${todayLabel})</b>\n${fmtToday}\n\n📅 <b>Semua Jadwal Mingguan (${allItems.length}):</b>\n${weeklyLines}`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/materi') {
+      const items = materialStore.search(arg).slice(0, 12);
+      if (items.length === 0) {
+        await this.sendMessage(
+          arg
+            ? `📚 Tidak ada materi kuliah yang cocok dengan "<b>${this.escapeHtml(arg)}</b>".`
+            : '📚 <b>Second Brain Materi masih kosong.</b> Materi PDF/PPT/foto papan tulis dari grup kuliah akan otomatis tersimpan dan dirangkum di sini.',
+          'HTML'
+        );
+        return;
+      }
+      const lines = items
+        .map((m, i) => {
+          const pts = m.summaryPoints.slice(0, 3).map((p) => `   - ${this.escapeHtml(p)}`).join('\n');
+          return `<b>${i + 1}.</b> [<code>${this.escapeHtml(m.course)}</code>] <b>${this.escapeHtml(m.title)}</b> (${m.fileType})\n${pts || '   <i>(Tanpa ringkasan)</i>'}`;
+        })
+        .join('\n\n');
+      await this.sendMessage(
+        `📚 <b>SECOND BRAIN MATERI KULIAH (${items.length})</b>\n\n${lines}\n\n💡 <i>Download file aslinya kapan saja lewat Web Dashboard → Tab Materi Kuliah.</i>`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/mode_grup') {
+      const parts = arg.split('->').map((s) => s.trim());
+      const style = (parts[1] || '').toLowerCase();
+      if (parts.length !== 2 || !parts[0] || !['akademik', 'santai'].includes(style)) {
+        const casualList = targetStore.getConfig().casual_summary_groups || [];
+        await this.sendMessage(
+          `⚠️ Format: <code>/mode_grup Nama Grup -&gt; akademik | santai</code>\n\n• <b>akademik</b>: Hanya rangkum info pasti dosen, mata kuliah &amp; tugas (abaikan nongkrong).\n• <b>santai</b>: Rangkum info tambahan/hobi/project menarik.\n\nGrup mode santai saat ini: <code>${this.escapeHtml(casualList.join(', ') || '(kosong)')}</code>`,
+          'HTML'
+        );
+        return;
+      }
+      targetStore.setGroupStyle(parts[0], style === 'santai' ? 'casual' : 'academic');
+      await this.sendMessage(
+        `✅ Mode rangkuman grup <b>${this.escapeHtml(parts[0])}</b> diubah ke <b>${style.toUpperCase()}</b>.`,
+        'HTML'
+      );
       return;
     }
 

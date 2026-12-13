@@ -278,6 +278,10 @@ async function loadState() {
     renderFeed();
     renderLinks();
     renderTargets(s.targets);
+    renderSchedule();
+    renderFinance();
+    renderMaterials();
+    renderVault();
     adjustPollInterval(s.waConnected);
   } catch {
     // handled by 401 redirect or transient error
@@ -694,27 +698,38 @@ function renderLinks() {
 
 function renderTargets(targets) {
   if (!targets) return;
+  const casualSet = new Set((targets.casual_summary_groups || []).map((g) => g.toLowerCase()));
   const groups = [
-    ['VIP Darurat', targets.vip_emergency],
-    ['Rangkum + Info', targets.summary_groups],
-    ['Rangkum Saja', targets.summary_only_groups],
-    ['Info Penting Saja', targets.alert_only_groups],
-    ['Chat Pribadi', targets.personal_chats],
+    ['VIP Darurat', targets.vip_emergency, false],
+    ['Rangkum + Info', targets.summary_groups, true],
+    ['Rangkum Saja', targets.summary_only_groups, true],
+    ['Info Penting Saja', targets.alert_only_groups, true],
+    ['Chat Pribadi', targets.personal_chats, false],
   ];
   document.getElementById('targetsBox').innerHTML = groups
     .map(
-      ([label, arr]) => `<div class="target-group">
+      ([label, arr, isGroupList]) => `<div class="target-group">
         <div class="target-label"><span>${label}</span><span class="mono">${(arr || []).length}</span></div>
         ${arr && arr.length
           ? arr
-              .map(
-                (v) => `<span class="pill">${esc(v)} <button type="button" data-val="${esc(v)}" onclick="rmTarget(this.dataset.val)" aria-label="Hapus ${esc(v)}">×</button></span>`
-              )
+              .map((v) => {
+                const isCasual = casualSet.has(String(v).toLowerCase());
+                const styleBtn = isGroupList
+                  ? `<button type="button" class="style-toggle-btn" data-val="${esc(v)}" data-next="${isCasual ? 'academic' : 'casual'}" onclick="toggleGroupStyle(this.dataset.val, this.dataset.next)" title="${isCasual ? 'Mode Santai/Hobi (klik untuk ubah ke Akademik)' : 'Mode Akademik/Kuliah (klik untuk ubah ke Santai)'}">${isCasual ? '🎮' : '🎓'}</button>`
+                  : '';
+                return `<span class="pill">${styleBtn}${esc(v)} <button type="button" data-val="${esc(v)}" onclick="rmTarget(this.dataset.val)" aria-label="Hapus ${esc(v)}">×</button></span>`;
+              })
               .join('')
           : '<span class="muted">Kosong</span>'}
       </div>`
     )
     .join('');
+}
+
+async function toggleGroupStyle(groupName, style) {
+  await api('/api/targets/style', { method: 'POST', body: JSON.stringify({ groupName, style }) });
+  showToast(`Mode grup "${groupName}" diubah ke ${style === 'casual' ? 'Santai/Hobi 🎮' : 'Akademik/Kuliah 🎓'}.`, 'success');
+  await loadState();
 }
 
 async function copyLink(url) {
@@ -820,5 +835,468 @@ function adjustPollInterval(waConnected) {
   pollIntervalId = setInterval(loadState, targetMs);
 }
 
+let activePage = localStorage.getItem('wa_dash_page') || 'overview';
+let activeMaterialCourse = 'ALL';
+const revealedVaultIds = new Set();
+const DAY_NAMES = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+function switchPage(page) {
+  activePage = page;
+  localStorage.setItem('wa_dash_page', page);
+  document.querySelectorAll('.page-view').forEach((el) => {
+    el.classList.toggle('hidden', el.dataset.page !== page);
+  });
+  document.querySelectorAll('.page-nav-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.page === page);
+  });
+}
+
+function fmtRp(n) {
+  return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID');
+}
+
+// --- PAGE 2: AKADEMIK & JADWAL ---
+function renderSchedule() {
+  const list = appState?.schedule || [];
+  const chip = document.getElementById('scheduleCountChip');
+  if (chip) chip.textContent = String(list.length);
+  const box = document.getElementById('scheduleList');
+  if (box) {
+    if (list.length === 0) {
+      box.innerHTML = '<div class="empty-state">Belum ada jadwal kuliah. Tambahkan jadwal mingguan di atas agar dapat pengingat H-30 menit.</div>';
+    } else {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      box.innerHTML = list
+        .map((s) => {
+          const ov =
+            s.overrideDate === todayStr && s.overrideStatus && s.overrideStatus !== 'NORMAL'
+              ? `<span class="badge badge-HIGH">${esc(s.overrideStatus)}: ${esc(s.overrideNote || '')}</span>`
+              : '';
+          return `<div class="list-item">
+            <div class="item-top">
+              <div>
+                <span class="badge badge-MEDIUM">${DAY_NAMES[s.dayOfWeek] || '-'} ${esc(s.startTime)}-${esc(s.endTime)}</span>
+                ${ov}
+                <strong style="margin-left:6px;">${esc(s.course)}</strong>
+              </div>
+              <button type="button" class="btn-red btn-sm" onclick="delSchedule('${esc(s.id)}')">Hapus</button>
+            </div>
+            <div class="muted" style="font-size:12px; margin-top:4px;">📍 ${esc(s.room || '-')} • 👨‍🏫 ${esc(s.lecturer || '-')}</div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+
+  const prev = document.getElementById('academicTasksPreview');
+  if (prev) {
+    const pending = (appState?.tasks || []).filter((t) => t.status === 'PENDING');
+    if (pending.length === 0) {
+      prev.innerHTML = '<div class="empty-state">Tidak ada tugas aktif saat ini!</div>';
+    } else {
+      prev.innerHTML = pending
+        .map((t) => {
+          const dl = t.deadlineIso
+            ? new Date(t.deadlineIso).toLocaleString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+            : 'Tanpa deadline';
+          return `<div class="list-item">
+            <div class="item-top">
+              <strong>${esc(t.title)}</strong>
+              <span class="badge badge-${esc(t.urgency || 'MEDIUM')}">${esc(dl)}</span>
+            </div>
+            <div class="muted" style="font-size:12px; margin-top:4px;">🏢 ${esc(t.groupName)} — ${esc(t.summary || '')}</div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+}
+
+async function addSchedule() {
+  const payload = {
+    dayOfWeek: Number(document.getElementById('schedDay').value),
+    startTime: document.getElementById('schedStart').value,
+    endTime: document.getElementById('schedEnd').value,
+    course: document.getElementById('schedCourse').value.trim(),
+    room: document.getElementById('schedRoom').value.trim(),
+    lecturer: document.getElementById('schedLecturer').value.trim(),
+  };
+  if (!payload.course) return;
+  await api('/api/schedule', { method: 'POST', body: JSON.stringify(payload) });
+  document.getElementById('schedCourse').value = '';
+  document.getElementById('schedRoom').value = '';
+  document.getElementById('schedLecturer').value = '';
+  showToast(`Jadwal "${payload.course}" ditambahkan.`, 'success');
+  await loadState();
+}
+
+async function delSchedule(id) {
+  await api('/api/schedule/' + id, { method: 'DELETE' });
+  showToast('Jadwal dihapus.', 'info');
+  await loadState();
+}
+
+// --- PAGE 3: KEUANGAN & STRUK/QRIS ---
+function renderFinance() {
+  const fin = appState?.finance;
+  if (!fin) return;
+  const s = fin.summary;
+  const txs = fin.transactions || [];
+
+  const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+  setTxt('finTodayOut', fmtRp(s.today.expense));
+  setTxt('finTodayIn', '+' + fmtRp(s.today.income));
+  setTxt('finWeekOut', fmtRp(s.week.expense));
+  setTxt('finWeekPct', `${s.weeklyBudgetPct}%`);
+  setTxt('finWeekRem', `Sisa: ${fmtRp(s.weeklyBudgetRemaining)} / ${fmtRp(s.config.weeklyBudget)}`);
+  const bar = document.getElementById('finWeekBar');
+  if (bar) {
+    bar.style.width = `${Math.min(100, s.weeklyBudgetPct)}%`;
+    bar.style.background = s.weeklyBudgetPct >= 85 ? '#ef4444' : s.weeklyBudgetPct >= 60 ? '#f59e0b' : '#22c55e';
+  }
+  setTxt('finMonthOut', fmtRp(s.month.expense));
+  setTxt('finMonthIn', `Pemasukan: ${fmtRp(s.month.income)}`);
+  setTxt('finMonthNet', `Net ${fmtRp(s.month.net)}`);
+  setTxt('finYearOut', fmtRp(s.year.expense));
+  setTxt('finYearIn', `Pemasukan: ${fmtRp(s.year.income)}`);
+  setTxt('finYearNet', `Net ${fmtRp(s.year.net)}`);
+
+  const wInp = document.getElementById('budgetWeeklyInput');
+  const mInp = document.getElementById('budgetMonthlyInput');
+  if (wInp && document.activeElement !== wInp) wInp.value = s.config.weeklyBudget;
+  if (mInp && document.activeElement !== mInp) mInp.value = s.config.monthlyBudget;
+
+  // Grafik 12 bulan
+  const chartEl = document.getElementById('finMonthlyChart');
+  if (chartEl && Array.isArray(s.monthlySeries)) {
+    const maxVal = Math.max(1, ...s.monthlySeries.map((m) => Math.max(m.income, m.expense)));
+    chartEl.innerHTML = s.monthlySeries
+      .map((m) => {
+        const hIn = Math.round((m.income / maxVal) * 100);
+        const hOut = Math.round((m.expense / maxVal) * 100);
+        return `<div class="fin-col" title="${m.label}: Masuk ${fmtRp(m.income)} | Keluar ${fmtRp(m.expense)}">
+          <div class="fin-bars">
+            <div class="fin-bar-in" style="height:${hIn}%"></div>
+            <div class="fin-bar-out" style="height:${hOut}%"></div>
+          </div>
+          <span class="fin-col-label">${esc(m.label)}</span>
+        </div>`;
+      })
+      .join('');
+  }
+
+  // Kategori bulan ini
+  const catEl = document.getElementById('finCategoryChart');
+  if (catEl) {
+    const entries = Object.entries(s.categoryExpensesMonth || {}).sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) {
+      catEl.innerHTML = '<div class="muted" style="font-size:12px;">Belum ada pengeluaran bulan ini.</div>';
+    } else {
+      const totalExp = Math.max(1, s.month.expense);
+      catEl.innerHTML = entries
+        .map(([cat, amt]) => {
+          const pct = Math.round((amt / totalExp) * 100);
+          return `<div class="cat-row">
+            <div class="cat-row-head"><span>${esc(cat)}</span><span class="mono">${fmtRp(amt)} (${pct}%)</span></div>
+            <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+
+  // Daftar transaksi
+  const filterType = document.getElementById('finFilterType')?.value || 'ALL';
+  const filtered = txs.filter((t) => filterType === 'ALL' || t.type === filterType);
+  setTxt('finCountChip', String(filtered.length));
+  const listEl = document.getElementById('finTxList');
+  if (listEl) {
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div class="empty-state">Belum ada transaksi tercatat. Upload foto struk/QRIS atau catat manual!</div>';
+    } else {
+      listEl.innerHTML = filtered
+        .map((t) => {
+          const isInc = t.type === 'INCOME';
+          const dt = new Date(t.dateIso).toLocaleString('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+          const itemsLine = t.items && t.items.length ? `<div class="muted" style="font-size:11.5px; margin-top:4px;">Item: ${esc(t.items.slice(0, 4).join(', '))}</div>` : '';
+          return `<div class="list-item">
+            <div class="item-top">
+              <div>
+                <strong style="color:${isInc ? '#4ade80' : '#f87171'};">${isInc ? '+' : '-'}${fmtRp(t.amount)}</strong>
+                <span style="margin-left:6px; font-weight:600;">${esc(t.title)}</span>
+              </div>
+              <button type="button" class="btn-ghost btn-sm" onclick="delFinanceTx('${esc(t.id)}')">×</button>
+            </div>
+            <div class="muted" style="font-size:12px; margin-top:3px;">
+              ${esc(t.category)} • ${esc(t.paymentMethod || t.source)} • ${esc(dt)}
+            </div>
+            ${itemsLine}
+          </div>`;
+        })
+        .join('');
+    }
+  }
+}
+
+async function addFinanceTx() {
+  const payload = {
+    type: document.getElementById('finType').value,
+    amount: Number(document.getElementById('finAmount').value),
+    category: document.getElementById('finCategory').value,
+    title: document.getElementById('finTitle').value.trim(),
+    paymentMethod: document.getElementById('finMethod').value.trim() || null,
+  };
+  if (!payload.amount || !payload.title) return;
+  await api('/api/finance/transaction', { method: 'POST', body: JSON.stringify(payload) });
+  document.getElementById('finAmount').value = '';
+  document.getElementById('finTitle').value = '';
+  showToast('Transaksi berhasil dicatat!', 'success');
+  await loadState();
+}
+
+async function analyzeReceiptWeb() {
+  const fileInp = document.getElementById('receiptFileInput');
+  const file = fileInp?.files?.[0];
+  if (!file) return;
+  const btn = document.getElementById('analyzeReceiptBtn');
+  const statusBox = document.getElementById('receiptStatusBox');
+  btn.disabled = true;
+  statusBox.textContent = '⏳ Mengunggah & menganalisis foto struk/QRIS dengan Gemini Vision...';
+
+  try {
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const caption = document.getElementById('receiptCaptionInput')?.value?.trim() || '';
+    const res = await api('/api/finance/analyze-receipt', {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64: base64, mimeType: file.type || 'image/jpeg', caption }),
+    });
+    fileInp.value = '';
+    document.getElementById('receiptCaptionInput').value = '';
+    statusBox.textContent = `✅ Tercatat: ${res.transaction.title} (${fmtRp(res.transaction.amount)} - ${res.transaction.category})`;
+    showToast('Struk/QRIS berhasil dianalisis & dicatat!', 'success');
+    await loadState();
+  } catch (err) {
+    statusBox.textContent = '❌ ' + (err.message || 'Gagal menganalisis foto struk.');
+    showToast(err.message || 'Gagal menganalisis foto struk.', 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveFinanceBudget() {
+  const weeklyBudget = Number(document.getElementById('budgetWeeklyInput').value);
+  const monthlyBudget = Number(document.getElementById('budgetMonthlyInput').value);
+  await api('/api/finance/budget', { method: 'POST', body: JSON.stringify({ weeklyBudget, monthlyBudget }) });
+  showToast('Budget mingguan & bulanan diperbarui!', 'success');
+  await loadState();
+}
+
+async function delFinanceTx(id) {
+  await api('/api/finance/transaction/' + id, { method: 'DELETE' });
+  showToast('Transaksi dihapus.', 'info');
+  await loadState();
+}
+
+async function clearAllFinance() {
+  if (!confirm('Hapus seluruh riwayat transaksi keuangan?')) return;
+  await api('/api/finance/transactions', { method: 'DELETE' });
+  showToast('Semua riwayat transaksi dihapus.', 'info');
+  await loadState();
+}
+
+// --- PAGE 4: SECOND BRAIN MATERI KULIAH ---
+function setMaterialCourse(course) {
+  activeMaterialCourse = course;
+  renderMaterials();
+}
+
+function renderMaterials() {
+  const all = appState?.materials || [];
+  const courses = appState?.materialCourses || [];
+  const q = (document.getElementById('materialSearch')?.value || '').trim().toLowerCase();
+
+  const chipsEl = document.getElementById('materialCourseChips');
+  if (chipsEl) {
+    const allChips = ['ALL', ...courses];
+    chipsEl.innerHTML = allChips
+      .map((c) => `<button type="button" class="filter-tab ${activeMaterialCourse === c ? 'is-active' : ''}" data-c="${esc(c)}" onclick="setMaterialCourse(this.dataset.c)">${c === 'ALL' ? 'Semua Matkul' : esc(c)}</button>`)
+      .join('');
+  }
+
+  const filtered = all.filter((m) => {
+    if (activeMaterialCourse !== 'ALL' && m.course !== activeMaterialCourse) return false;
+    if (!q) return true;
+    return (
+      m.course.toLowerCase().includes(q) ||
+      m.title.toLowerCase().includes(q) ||
+      (m.summaryPoints || []).some((p) => p.toLowerCase().includes(q))
+    );
+  });
+
+  const chip = document.getElementById('materialCountChip');
+  if (chip) chip.textContent = String(filtered.length);
+  const box = document.getElementById('materialsList');
+  if (!box) return;
+
+  if (filtered.length === 0) {
+    box.innerHTML = '<div class="empty-state">Belum ada materi tersimpan. File PDF/PPT/DOC atau foto papan tulis dari grup kuliah akan otomatis muncul &amp; dirangkum di sini!</div>';
+    return;
+  }
+
+  box.innerHTML = filtered
+    .map((m) => {
+      const pts = (m.summaryPoints || []).map((p) => `<li>${esc(p)}</li>`).join('');
+      const dlBtn = m.storedRelPath
+        ? `<a class="btn-indigo btn-sm" href="/api/materials/${encodeURIComponent(m.id)}/download" style="text-decoration:none;">⬇️ Unduh File</a>`
+        : m.url
+        ? `<a class="btn-indigo btn-sm" href="${esc(m.url)}" target="_blank" rel="noopener" style="text-decoration:none;">🔗 Buka Link</a>`
+        : '';
+      return `<div class="list-item">
+        <div class="item-top">
+          <div>
+            <span class="badge badge-MEDIUM">${esc(m.course)}</span>
+            <span class="badge badge-LOW">${esc(m.fileType)}</span>
+            <strong style="margin-left:6px;">${esc(m.title)}</strong>
+          </div>
+          <div style="display:flex; gap:6px;">
+            ${dlBtn}
+            <button type="button" class="btn-red btn-sm" onclick="delMaterial('${esc(m.id)}')">Hapus</button>
+          </div>
+        </div>
+        ${pts ? `<ul style="margin:6px 0 4px 18px; font-size:12.5px; color:#cbd5e1;">${pts}</ul>` : ''}
+        <div class="muted" style="font-size:11.5px;">🏢 ${esc(m.groupName)} • 👤 ${esc(m.sender)} • ${new Date(m.savedAt).toLocaleDateString('id-ID')}</div>
+      </div>`;
+    })
+    .join('');
+}
+
+async function addMaterialManual() {
+  const course = document.getElementById('matCourse').value.trim();
+  const title = document.getElementById('matTitle').value.trim();
+  const url = document.getElementById('matUrl').value.trim();
+  const summary = document.getElementById('matSummary').value.trim();
+  if (!course || !title) return;
+  await api('/api/materials', { method: 'POST', body: JSON.stringify({ course, title, url, summary }) });
+  document.getElementById('matTitle').value = '';
+  document.getElementById('matUrl').value = '';
+  document.getElementById('matSummary').value = '';
+  showToast(`Materi "${title}" disimpan ke [${course}].`, 'success');
+  await loadState();
+}
+
+async function delMaterial(id) {
+  await api('/api/materials/' + id, { method: 'DELETE' });
+  showToast('Materi dihapus.', 'info');
+  await loadState();
+}
+
+// --- PAGE 5: ENCRYPTED PASSWORD BACKUP VAULT ---
+function renderVault() {
+  const all = appState?.vault || [];
+  const numInp = document.getElementById('selfVaultNumberInput');
+  if (numInp && document.activeElement !== numInp && appState?.selfVaultNumber) {
+    numInp.value = appState.selfVaultNumber;
+  }
+
+  const q = (document.getElementById('vaultSearch')?.value || '').trim().toLowerCase();
+  const filtered = all.filter(
+    (v) =>
+      !q ||
+      v.service.toLowerCase().includes(q) ||
+      (v.username || '').toLowerCase().includes(q) ||
+      (v.notes || '').toLowerCase().includes(q)
+  );
+
+  const chip = document.getElementById('vaultCountChip');
+  if (chip) chip.textContent = String(filtered.length);
+  const box = document.getElementById('vaultList');
+  if (!box) return;
+
+  if (filtered.length === 0) {
+    box.innerHTML = '<div class="empty-state">Backup sandi masih kosong. Kirim teks sandi atau screenshot login ke chat WA nomor kamu sendiri (082227269424) atau tambah manual di atas.</div>';
+    return;
+  }
+
+  box.innerHTML = filtered
+    .map((v) => {
+      const isShown = revealedVaultIds.has(v.id);
+      const masked = isShown ? esc(v.secret) : '••••••••••••';
+      return `<div class="list-item">
+        <div class="item-top">
+          <div>
+            <span class="badge badge-MEDIUM">${esc(v.category)}</span>
+            <strong style="margin-left:6px;">${esc(v.service)}</strong>
+            <span class="muted" style="margin-left:6px; font-size:12px;">(${esc(v.username || '-')})</span>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button type="button" class="btn-ghost btn-sm" onclick="toggleVaultReveal('${esc(v.id)}')">${isShown ? '🙈 Sembunyikan' : '👁️ Lihat'}</button>
+            <button type="button" class="btn-indigo btn-sm" data-sec="${esc(v.secret)}" onclick="copyVaultSecret(this.dataset.sec)">Salin</button>
+            <button type="button" class="btn-red btn-sm" onclick="delVaultEntry('${esc(v.id)}')">Hapus</button>
+          </div>
+        </div>
+        <div style="margin-top:6px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <span class="vault-secret-box">${masked}</span>
+          <span class="muted" style="font-size:11.5px;">Sumber: ${esc(v.source)} • Update: ${new Date(v.updatedAt).toLocaleDateString('id-ID')}</span>
+        </div>
+        ${v.notes ? `<div class="muted" style="font-size:12px; margin-top:4px;">📝 ${esc(v.notes)}</div>` : ''}
+      </div>`;
+    })
+    .join('');
+}
+
+function toggleVaultReveal(id) {
+  if (revealedVaultIds.has(id)) revealedVaultIds.delete(id);
+  else revealedVaultIds.add(id);
+  renderVault();
+}
+
+async function copyVaultSecret(secret) {
+  try {
+    await navigator.clipboard.writeText(secret);
+    showToast('Sandi berhasil disalin ke clipboard.', 'success');
+  } catch {
+    showToast('Gagal menyalin otomatis.', 'error');
+  }
+}
+
+async function addVaultEntry() {
+  const payload = {
+    service: document.getElementById('vaultService').value.trim(),
+    username: document.getElementById('vaultUsername').value.trim() || '-',
+    secret: document.getElementById('vaultSecret').value.trim(),
+    category: document.getElementById('vaultCategory').value,
+    notes: document.getElementById('vaultNotes').value.trim() || null,
+  };
+  if (!payload.service || !payload.secret) return;
+  await api('/api/vault', { method: 'POST', body: JSON.stringify(payload) });
+  document.getElementById('vaultService').value = '';
+  document.getElementById('vaultUsername').value = '';
+  document.getElementById('vaultSecret').value = '';
+  document.getElementById('vaultNotes').value = '';
+  showToast(`Sandi "${payload.service}" tersimpan terenkripsi!`, 'success');
+  await loadState();
+}
+
+async function delVaultEntry(id) {
+  if (!confirm('Hapus data sandi ini dari Backup Vault?')) return;
+  await api('/api/vault/' + id, { method: 'DELETE' });
+  showToast('Data sandi dihapus.', 'info');
+  await loadState();
+}
+
+async function saveSelfVaultNumber() {
+  const number = document.getElementById('selfVaultNumberInput').value.trim();
+  if (!number) return;
+  const res = await api('/api/vault/self-number', { method: 'POST', body: JSON.stringify({ number }) });
+  showToast(`Nomor WA Self-Chat diperbarui ke ${res.selfNumber}.`, 'success');
+  await loadState();
+}
+
+switchPage(activePage);
 loadState();
 adjustPollInterval(true);

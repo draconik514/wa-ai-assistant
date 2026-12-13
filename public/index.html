@@ -71,6 +71,17 @@
       </div>
     </header>
 
+    <!-- Multi-Page Navigation -->
+    <nav class="page-nav" id="mainNavBar" aria-label="Navigasi Halaman">
+      <div class="page-nav-inner">
+        <button type="button" class="page-nav-btn is-active" data-page="overview" onclick="switchPage('overview')">📊 Overview</button>
+        <button type="button" class="page-nav-btn" data-page="academic" onclick="switchPage('academic')">🎓 Akademik &amp; Jadwal</button>
+        <button type="button" class="page-nav-btn" data-page="finance" onclick="switchPage('finance')">💸 Keuangan &amp; Struk</button>
+        <button type="button" class="page-nav-btn" data-page="materials" onclick="switchPage('materials')">📚 Materi Kuliah</button>
+        <button type="button" class="page-nav-btn" data-page="vault" onclick="switchPage('vault')">🔐 Backup Sandi</button>
+      </div>
+    </nav>
+
     <main class="container">
       <!-- WhatsApp QR Pairing Banner (Auto-muncul saat WA belum terhubung) -->
       <section id="waPairingPanel" class="panel qr-pairing-panel hidden" aria-label="Tautkan Perangkat WhatsApp">
@@ -106,6 +117,8 @@
         </div>
       </section>
 
+      <!-- PAGE 1: OVERVIEW -->
+      <div class="page-view" data-page="overview">
       <!-- Active Activity Banner -->
       <section id="activityBar" class="activity-bar" aria-label="Status Kegiatan Saat Ini">
         <div class="activity-info">
@@ -216,7 +229,8 @@
           <!-- Targets & VIP Manager -->
           <section class="panel" aria-label="Kelola Grup dan VIP">
             <div class="panel-head">
-              <h2 class="panel-title">Kelola Grup & VIP</h2>
+              <h2 class="panel-title">Kelola Grup &amp; VIP</h2>
+              <span class="muted" style="font-size: 11.5px;">Klik ikon 🎓/🎮 pada grup untuk ganti mode rangkuman</span>
             </div>
             <form class="target-form" onsubmit="event.preventDefault(); addTarget();">
               <select id="addCat" aria-label="Kategori target">
@@ -233,6 +247,216 @@
           </section>
         </div>
       </div>
+      </div><!-- /PAGE 1: OVERVIEW -->
+
+      <!-- PAGE 2: AKADEMIK & JADWAL KULIAH -->
+      <div class="page-view hidden" data-page="academic">
+        <div class="workspace-grid">
+          <div class="stack">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">🎓 Jadwal Kuliah Mingguan <span class="count-chip" id="scheduleCountChip">0</span></h2>
+                <span class="muted" style="font-size: 12px;">Pengingat otomatis H-30 menit ke Telegram</span>
+              </div>
+              <form class="mini-grid-form" onsubmit="event.preventDefault(); addSchedule();">
+                <select id="schedDay">
+                  <option value="1">Senin</option>
+                  <option value="2">Selasa</option>
+                  <option value="3">Rabu</option>
+                  <option value="4">Kamis</option>
+                  <option value="5">Jumat</option>
+                  <option value="6">Sabtu</option>
+                  <option value="0">Minggu</option>
+                </select>
+                <input id="schedStart" type="time" value="08:00" required />
+                <input id="schedEnd" type="time" value="10:00" required />
+                <input id="schedCourse" placeholder="Nama Mata Kuliah (misal: Basic Pemrograman)" required />
+                <input id="schedRoom" placeholder="Ruang / Gedung (misal: Lab 2 / R.301)" />
+                <input id="schedLecturer" placeholder="Nama Dosen" />
+                <button type="submit" class="btn-primary btn-sm">+ Simpan Jadwal</button>
+              </form>
+              <div id="scheduleList" class="scroll-list" style="margin-top: 14px;"></div>
+            </section>
+          </div>
+          <div class="stack">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">📅 Ringkasan Tugas &amp; Auto-Update Deadline</h2>
+                <div style="display:flex; gap:8px;">
+                  <button type="button" class="btn-red btn-sm" onclick="delAllTasks()">Hapus Semua</button>
+                  <button type="button" class="btn-primary btn-sm" onclick="openTaskModal()">+ Tambah Tugas</button>
+                </div>
+              </div>
+              <p class="muted" style="font-size: 12.5px; margin-bottom: 12px;">
+                Jika di grup kuliah ada pengumuman perubahan deadline (misal: <i>"deadline Basic Pemrograman diundur ke tgl 30"</i>) atau kelas pindah ruang/online, AI otomatis memperbarui daftar di bawah &amp; mengirim notifikasi ke Telegram kamu.
+              </p>
+              <div id="academicTasksPreview" class="scroll-list"></div>
+            </section>
+          </div>
+        </div>
+      </div><!-- /PAGE 2: AKADEMIK -->
+
+      <!-- PAGE 3: KEUANGAN & ANALISIS STRUK/QRIS -->
+      <div class="page-view hidden" data-page="finance">
+        <section class="telemetry-grid">
+          <article class="metric-card">
+            <div class="metric-head"><span>Hari Ini</span><span class="mono" id="finTodayIn">+Rp 0</span></div>
+            <div class="metric-val mono" id="finTodayOut">Rp 0</div>
+            <div class="metric-sub" id="finTodaySub">Pengeluaran hari ini</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Budget Minggu Ini</span><span class="mono" id="finWeekPct">0%</span></div>
+            <div class="metric-val mono" id="finWeekOut">Rp 0</div>
+            <div class="progress-track"><div class="progress-fill" id="finWeekBar" style="width: 0%"></div></div>
+            <div class="metric-sub mono" id="finWeekRem">Sisa: Rp 0</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Rekap Bulan Ini</span><span class="mono" id="finMonthNet">Net Rp 0</span></div>
+            <div class="metric-val mono" id="finMonthOut">Rp 0</div>
+            <div class="metric-sub mono" id="finMonthIn">Pemasukan: Rp 0</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Rekap Tahun Ini</span><span class="mono" id="finYearNet">Net Rp 0</span></div>
+            <div class="metric-val mono" id="finYearOut">Rp 0</div>
+            <div class="metric-sub mono" id="finYearIn">Pemasukan: Rp 0</div>
+          </article>
+        </section>
+
+        <div class="workspace-grid">
+          <div class="stack">
+            <!-- Upload Struk / QRIS AI Vision -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">🧾 Analisis Foto Struk Belanja &amp; QRIS (AI Vision)</h2>
+                <span class="badge badge-MEDIUM">Bisa juga kirim foto langsung di Telegram</span>
+              </div>
+              <form onsubmit="event.preventDefault(); analyzeReceiptWeb();" class="receipt-form">
+                <input type="file" id="receiptFileInput" accept="image/*" required />
+                <input id="receiptCaptionInput" placeholder="Catatan tambahan (opsional, misal: makan bareng teman)" />
+                <button type="submit" class="btn-indigo btn-sm" id="analyzeReceiptBtn">🔍 Analisis &amp; Catat Otomatis</button>
+              </form>
+              <div id="receiptStatusBox" class="muted" style="font-size: 12.5px; margin-top: 8px;"></div>
+            </section>
+
+            <!-- Catat Manual & Atur Budget -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">✏️ Catat Transaksi Manual &amp; Budget</h2>
+              </div>
+              <form class="mini-grid-form" onsubmit="event.preventDefault(); addFinanceTx();">
+                <select id="finType">
+                  <option value="EXPENSE">💸 Pengeluaran</option>
+                  <option value="INCOME">💰 Pemasukan</option>
+                </select>
+                <input id="finAmount" type="number" min="1" placeholder="Nominal (Rp)" required />
+                <select id="finCategory">
+                  <option value="Makan & Minum">Makan &amp; Minum</option>
+                  <option value="Transport">Transport</option>
+                  <option value="Kuliah & Buku">Kuliah &amp; Buku</option>
+                  <option value="Belanja">Belanja</option>
+                  <option value="Tagihan & Kuota">Tagihan &amp; Kuota</option>
+                  <option value="Hiburan">Hiburan</option>
+                  <option value="Pemasukan / Kiriman">Pemasukan / Kiriman</option>
+                  <option value="Lainnya">Lainnya</option>
+                </select>
+                <input id="finTitle" placeholder="Keterangan (misal: Kopi & Nasi Goreng)" required />
+                <input id="finMethod" placeholder="Metode (QRIS / Tunai / Transfer)" />
+                <button type="submit" class="btn-primary btn-sm">+ Catat</button>
+              </form>
+              <form class="budget-row" onsubmit="event.preventDefault(); saveFinanceBudget();" style="margin-top: 12px;">
+                <input id="budgetWeeklyInput" type="number" placeholder="Budget Mingguan (Rp)" />
+                <input id="budgetMonthlyInput" type="number" placeholder="Budget Bulanan (Rp)" />
+                <button type="submit" class="btn-ghost btn-sm">Simpan Budget</button>
+              </form>
+            </section>
+
+            <!-- Grafik Bulanan & Kategori -->
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">📈 Grafik Pengeluaran &amp; Pemasukan Tahunan</h2>
+              </div>
+              <div id="finMonthlyChart" class="fin-chart"></div>
+              <h3 style="font-size: 13px; margin: 16px 0 8px;">Kategori Pengeluaran Bulan Ini</h3>
+              <div id="finCategoryChart" class="cat-chart"></div>
+            </section>
+          </div>
+
+          <div class="stack">
+            <section class="panel">
+              <div class="panel-head">
+                <h2 class="panel-title">📋 Riwayat Transaksi <span class="count-chip" id="finCountChip">0</span></h2>
+                <div style="display:flex; gap:6px; align-items:center;">
+                  <select id="finFilterType" onchange="renderFinance()" style="padding:5px 8px; font-size:12px;">
+                    <option value="ALL">Semua</option>
+                    <option value="EXPENSE">Pengeluaran</option>
+                    <option value="INCOME">Pemasukan</option>
+                  </select>
+                  <button type="button" class="btn-red btn-sm" onclick="clearAllFinance()">Hapus Semua</button>
+                </div>
+              </div>
+              <div id="finTxList" class="scroll-list" style="max-height: 680px;"></div>
+            </section>
+          </div>
+        </div>
+      </div><!-- /PAGE 3: KEUANGAN -->
+
+      <!-- PAGE 4: SECOND BRAIN MATERI KULIAH -->
+      <div class="page-view hidden" data-page="materials">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">📚 Second Brain — Arsip &amp; Ringkasan Materi Kuliah <span class="count-chip" id="materialCountChip">0</span></h2>
+            <input id="materialSearch" placeholder="Cari matkul, judul, atau isi ringkasan..." oninput="renderMaterials()" style="max-width: 280px; padding: 6px 10px; font-size: 12.5px;" />
+          </div>
+          <p class="muted" style="font-size: 12.5px; margin-bottom: 12px;">
+            Semua file PDF, PPT, DOC, dan foto papan tulis yang dikirim di grup kuliah otomatis disimpan rapi per folder mata kuliah di VPS + dirangkum poin pentingnya oleh AI.
+          </p>
+          <div id="materialCourseChips" class="course-chips"></div>
+          <form class="mini-grid-form" onsubmit="event.preventDefault(); addMaterialManual();" style="margin: 12px 0;">
+            <input id="matCourse" placeholder="Mata Kuliah (misal: Algoritma)" required />
+            <input id="matTitle" placeholder="Judul Materi / Catatan" required />
+            <input id="matUrl" placeholder="Link Google Drive / PDF (opsional)" />
+            <input id="matSummary" placeholder="Ringkasan poin penting (pisahkan koma/baris)" />
+            <button type="submit" class="btn-primary btn-sm">+ Simpan Materi</button>
+          </form>
+          <div id="materialsList" class="scroll-list" style="max-height: 600px;"></div>
+        </section>
+      </div><!-- /PAGE 4: MATERI -->
+
+      <!-- PAGE 5: ENCRYPTED PASSWORD BACKUP VAULT -->
+      <div class="page-view hidden" data-page="vault">
+        <section class="panel">
+          <div class="panel-head">
+            <h2 class="panel-title">🔐 Backup Sandi &amp; Rahasia (Terenkripsi AES-256-GCM) <span class="count-chip" id="vaultCountChip">0</span></h2>
+            <input id="vaultSearch" placeholder="Cari layanan, email, atau catatan..." oninput="renderVault()" style="max-width: 260px; padding: 6px 10px; font-size: 12.5px;" />
+          </div>
+          <div class="vault-info-bar">
+            <div>
+              <strong>Auto-Backup dari WhatsApp Self-Chat:</strong>
+              <span class="muted">Setiap kali kamu kirim teks sandi atau screenshot login ke nomor WA kamu sendiri, AI otomatis mengekstrak &amp; mengenkripsinya di sini.</span>
+            </div>
+            <form onsubmit="event.preventDefault(); saveSelfVaultNumber();" style="display:flex; gap:8px; align-items:center;">
+              <input id="selfVaultNumberInput" placeholder="6282227269424" style="max-width: 170px;" />
+              <button type="submit" class="btn-ghost btn-sm">Simpan No. WA</button>
+            </form>
+          </div>
+          <form class="mini-grid-form" onsubmit="event.preventDefault(); addVaultEntry();" style="margin: 14px 0;">
+            <input id="vaultService" placeholder="Layanan / Web (misal: IDwebhost, Gmail)" required />
+            <input id="vaultUsername" placeholder="Email / Username" />
+            <input id="vaultSecret" placeholder="Password / Sandi / Rahasia" required />
+            <select id="vaultCategory">
+              <option value="AKUN">Akun</option>
+              <option value="EMAIL">Email</option>
+              <option value="HOSTING">Hosting / Domain</option>
+              <option value="BANK">Bank / E-Wallet</option>
+              <option value="CATATAN">Catatan Rahasia</option>
+              <option value="LAINNYA">Lainnya</option>
+            </select>
+            <input id="vaultNotes" placeholder="Catatan singkat (opsional)" />
+            <button type="submit" class="btn-primary btn-sm">+ Simpan Terenkripsi</button>
+          </form>
+          <div id="vaultList" class="scroll-list" style="max-height: 580px;"></div>
+        </section>
+      </div><!-- /PAGE 5: VAULT -->
     </main>
   </div>
 

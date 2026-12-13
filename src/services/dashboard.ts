@@ -14,6 +14,11 @@ import { aiUsageStore } from '../storage/aiUsageStore.js';
 import { summaryBuffer } from '../storage/summaryBuffer.js';
 import { quietQueue } from '../storage/quietQueue.js';
 import { activityStore } from '../storage/activityStore.js';
+import { scheduleStore } from '../storage/scheduleStore.js';
+import { financeStore } from '../storage/financeStore.js';
+import { materialStore } from '../storage/materialStore.js';
+import { vaultStore } from '../storage/vaultStore.js';
+import { geminiService } from './gemini.js';
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -226,6 +231,206 @@ export class DashboardService {
           return;
         }
 
+        // --- GROUP SUMMARY STYLE (ACADEMIC vs CASUAL) ---
+        if (method === 'POST' && url === '/api/targets/style') {
+          const body = await this.readJsonBody(req);
+          if (!body.groupName || !['academic', 'casual'].includes(body.style)) {
+            this.sendJson(res, 400, { ok: false, error: 'groupName & style (academic|casual) wajib diisi.' });
+            return;
+          }
+          targetStore.setGroupStyle(body.groupName, body.style);
+          this.sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        // --- SCHEDULE (JADWAL KULIAH) ---
+        if (method === 'POST' && url === '/api/schedule') {
+          const body = await this.readJsonBody(req);
+          if (body.dayOfWeek === undefined || !body.startTime || !body.course) {
+            this.sendJson(res, 400, { ok: false, error: 'Hari, jam mulai, dan nama mata kuliah wajib diisi.' });
+            return;
+          }
+          const item = scheduleStore.addItem({
+            dayOfWeek: Number(body.dayOfWeek),
+            startTime: String(body.startTime).trim(),
+            endTime: String(body.endTime || body.startTime).trim(),
+            course: String(body.course).trim(),
+            room: String(body.room || '').trim(),
+            lecturer: String(body.lecturer || '').trim(),
+            notes: body.notes ? String(body.notes).trim() : undefined,
+          });
+          this.sendJson(res, 201, { ok: true, item });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/schedule/')) {
+          const id = url.split('/')[3];
+          const ok = scheduleStore.deleteItem(id);
+          this.sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+
+        // --- FINANCE (PEMASUKAN & PENGELUARAN + FOTO STRUK/QRIS) ---
+        if (method === 'POST' && url === '/api/finance/transaction') {
+          const body = await this.readJsonBody(req);
+          const amount = Number(body.amount);
+          if (!amount || isNaN(amount) || amount <= 0) {
+            this.sendJson(res, 400, { ok: false, error: 'Nominal harus lebih dari 0.' });
+            return;
+          }
+          const tx = financeStore.addTransaction({
+            type: body.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+            amount,
+            category: body.category || 'Lainnya',
+            title: body.title || 'Transaksi Manual',
+            merchant: body.merchant || null,
+            paymentMethod: body.paymentMethod || null,
+            dateIso: body.dateIso || new Date().toISOString(),
+            source: 'Web',
+            notes: body.notes || null,
+          });
+          this.sendJson(res, 201, { ok: true, transaction: tx, summary: financeStore.getSummary() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/finance/analyze-receipt') {
+          const body = await this.readJsonBody(req);
+          const rawB64: string = body.imageBase64 || '';
+          if (!rawB64) {
+            this.sendJson(res, 400, { ok: false, error: 'Gambar struk tidak ditemukan.' });
+            return;
+          }
+          const cleanedB64 = rawB64.includes(',') ? rawB64.split(',')[1] : rawB64;
+          const buffer = Buffer.from(cleanedB64, 'base64');
+          const mimeType = body.mimeType || 'image/jpeg';
+          const parsed = await geminiService.analyzeReceiptImage(buffer, mimeType, body.caption || undefined);
+          if (!parsed) {
+            this.sendJson(res, 422, { ok: false, error: 'AI tidak mendeteksi nominal transaksi pada foto struk/QRIS ini.' });
+            return;
+          }
+          const tx = financeStore.addTransaction({
+            type: parsed.type,
+            amount: parsed.amount,
+            category: parsed.category,
+            title: parsed.title,
+            merchant: parsed.merchant || null,
+            paymentMethod: parsed.paymentMethod || 'QRIS/Struk',
+            items: parsed.items || [],
+            dateIso: parsed.dateIso || new Date().toISOString(),
+            source: 'Web',
+            notes: parsed.notes || body.caption || null,
+          });
+          this.sendJson(res, 201, { ok: true, transaction: tx, summary: financeStore.getSummary() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/finance/budget') {
+          const body = await this.readJsonBody(req);
+          const cfg = financeStore.setBudget(
+            body.weeklyBudget !== undefined ? Number(body.weeklyBudget) : undefined,
+            body.monthlyBudget !== undefined ? Number(body.monthlyBudget) : undefined
+          );
+          this.sendJson(res, 200, { ok: true, config: cfg });
+          return;
+        }
+
+        if (method === 'DELETE' && url === '/api/finance/transactions') {
+          const deleted = financeStore.clearAll();
+          this.sendJson(res, 200, { ok: true, deleted });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/finance/transaction/')) {
+          const id = url.split('/')[4];
+          const ok = financeStore.deleteTransaction(id);
+          this.sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+
+        // --- MATERIALS (SECOND BRAIN MATERI KULIAH) ---
+        if (method === 'POST' && url === '/api/materials') {
+          const body = await this.readJsonBody(req);
+          if (!body.title) {
+            this.sendJson(res, 400, { ok: false, error: 'Judul materi wajib diisi.' });
+            return;
+          }
+          const pts = typeof body.summary === 'string'
+            ? body.summary.split('\n').map((s: string) => s.trim()).filter(Boolean)
+            : Array.isArray(body.summaryPoints) ? body.summaryPoints : [];
+          const item = materialStore.addMaterial({
+            course: body.course || 'Umum',
+            title: body.title,
+            summaryPoints: pts,
+            fileType: body.url ? 'LINK' : 'NOTE',
+            url: body.url || null,
+            groupName: 'Web Manual',
+            sender: 'Abi',
+          });
+          this.sendJson(res, 201, { ok: true, item });
+          return;
+        }
+
+        if (method === 'GET' && url.startsWith('/api/materials/') && url.endsWith('/download')) {
+          const id = url.split('/')[3];
+          const item = materialStore.getById(id);
+          const absPath = item ? materialStore.resolveFilePath(item) : null;
+          if (!item || !absPath) {
+            this.sendJson(res, 404, { ok: false, error: 'File tidak ditemukan di VPS.' });
+            return;
+          }
+          const dlName = (item.fileName || path.basename(absPath)).replace(/"/g, '');
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': `attachment; filename="${dlName}"`,
+          });
+          fs.createReadStream(absPath).pipe(res);
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/materials/')) {
+          const id = url.split('/')[3];
+          const ok = materialStore.deleteMaterial(id);
+          this.sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+
+        // --- ENCRYPTED PASSWORD BACKUP VAULT ---
+        if (method === 'POST' && url === '/api/vault') {
+          const body = await this.readJsonBody(req);
+          if (!body.service || !body.secret) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama layanan & sandi/rahasia wajib diisi.' });
+            return;
+          }
+          const resVault = vaultStore.upsertEntry({
+            service: String(body.service),
+            username: String(body.username || '-'),
+            secret: String(body.secret),
+            category: body.category || 'AKUN',
+            notes: body.notes || null,
+            source: 'Web',
+          });
+          this.sendJson(res, 201, { ok: true, ...resVault });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/vault/self-number') {
+          const body = await this.readJsonBody(req);
+          if (!body.number) {
+            this.sendJson(res, 400, { ok: false, error: 'Nomor WA wajib diisi.' });
+            return;
+          }
+          targetStore.setSelfVaultNumber(String(body.number));
+          this.sendJson(res, 200, { ok: true, selfNumber: targetStore.getSelfVaultNumber() });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/vault/')) {
+          const id = url.split('/')[3];
+          const ok = vaultStore.deleteEntry(id);
+          this.sendJson(res, ok ? 200 : 404, { ok });
+          return;
+        }
+
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       } catch (err) {
@@ -311,6 +516,15 @@ export class DashboardService {
       links: linkStore.getAll(),
       targets: targetStore.getConfig(),
       recentHistory: summaryBuffer.getRecentHistory().slice().reverse(),
+      schedule: scheduleStore.getAll(),
+      finance: {
+        summary: financeStore.getSummary(),
+        transactions: financeStore.getAll().slice(0, 150),
+      },
+      materials: materialStore.getAll(),
+      materialCourses: materialStore.getCourses(),
+      vault: vaultStore.getAllDecrypted(),
+      selfVaultNumber: targetStore.getSelfVaultNumber(),
     };
   }
 
@@ -330,7 +544,7 @@ export class DashboardService {
       let data = '';
       req.on('data', (chunk) => {
         data += chunk;
-        if (data.length > 1e6) req.destroy();
+        if (data.length > 12e6) req.destroy();
       });
       req.on('end', () => {
         try {

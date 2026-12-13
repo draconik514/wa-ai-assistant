@@ -14,6 +14,9 @@ import { linkStore } from './storage/linkStore.js';
 import { AUTO_SUMMARIZE_THRESHOLD, BufferedMessage, summaryBuffer } from './storage/summaryBuffer.js';
 import { quietQueue } from './storage/quietQueue.js';
 import { activityStore } from './storage/activityStore.js';
+import { scheduleStore } from './storage/scheduleStore.js';
+import { materialStore } from './storage/materialStore.js';
+import { vaultStore } from './storage/vaultStore.js';
 import { initDailyReminderJob, runDailyReminder } from './jobs/dailyReminder.js';
 
 interface VipBatchState {
@@ -195,15 +198,12 @@ async function summarizeGroupAndSend(groupName: string): Promise<boolean> {
   const msgs = summaryBuffer.getAndClear(groupName);
   if (msgs.length === 0) return false;
 
-  console.log(`📰 [Summary] Merangkum ${msgs.length} pesan dari grup "${groupName}"...`);
-  let summary = await geminiService.summarizeGroupChat(groupName, msgs);
+  const style = targetStore.isCasualGroup(groupName) ? 'casual' : 'academic';
+  console.log(`📰 [Summary] Merangkum ${msgs.length} pesan dari grup "${groupName}" (mode: ${style})...`);
+  const summary = await geminiService.summarizeGroupChat(groupName, msgs, style);
   if (!summary) {
-    summary =
-      `Ringkasan otomatis (cadangan karena AI sibuk):\n` +
-      msgs
-        .slice(-15)
-        .map((m) => `• ${m.sender}: ${m.text.replace(/\n+/g, ' ').slice(0, 140)}`)
-        .join('\n');
+    console.log(`   ⏭️ [Summary] Tidak ada info penting/kuliah di "${groupName}", rangkuman dilewati agar tidak spam.`);
+    return false;
   }
 
   const sent = await telegramService.sendGroupSummary(groupName, summary, msgs.length);
@@ -297,6 +297,7 @@ async function main() {
       isMentioned,
       mode,
       timestamp,
+      attachment,
     } = data;
 
     console.log(`\n📩 [WA Ingest] [${mode}] dari [${groupName}] ${senderName}:`);
@@ -417,6 +418,44 @@ async function main() {
       }
     }
 
+    // SECOND BRAIN: Simpan & rangkum otomatis materi kuliah (PDF/PPT/DOC atau gambar materi di grup akademik)
+    if (attachment) {
+      const isDocFile = attachment.fileType === 'PDF' || attachment.fileType === 'PPT' || attachment.fileType === 'DOC';
+      const isAcademicImg = attachment.fileType === 'IMAGE' && !targetStore.isCasualGroup(groupName) && messageText.length >= 25;
+      if (isDocFile || isAcademicImg) {
+        (async () => {
+          try {
+            const knownCourses = Array.from(
+              new Set([...scheduleStore.getAll().map((s) => s.course), ...materialStore.getCourses()])
+            );
+            const classified = await geminiService.summarizeAcademicMaterial({
+              fileName: attachment.fileName,
+              textContent: messageText || attachment.fileName,
+              groupName,
+              knownCourses,
+            });
+            const course = classified?.course || groupName;
+            const title = classified?.title || attachment.fileName;
+            const summaryPoints = classified?.summaryPoints || [];
+            const storedRelPath = materialStore.saveFileBuffer(course, attachment.fileName, attachment.buffer);
+            materialStore.addMaterial({
+              course,
+              title,
+              summaryPoints,
+              fileType: attachment.fileType,
+              fileName: attachment.fileName,
+              storedRelPath,
+              groupName,
+              sender: senderName,
+            });
+            console.log(`📚 [Second Brain] Materi tersimpan: [${course}] ${title}`);
+          } catch (err) {
+            console.error('[Second Brain] Gagal menyimpan materi:', err);
+          }
+        })();
+      }
+    }
+
     // MODE B & C: GRUP RANGKUMAN (Rangkum+Info atau Rangkum Saja)
     if (mode === 'SUMMARY_GROUP' || mode === 'SUMMARY_ONLY_GROUP') {
       const count = summaryBuffer.addMessage(groupName, senderName, messageText, timestamp);
@@ -424,7 +463,8 @@ async function main() {
       if (count >= AUTO_SUMMARIZE_THRESHOLD) {
         if (quietQueue.isQuietHours()) {
           const msgs = summaryBuffer.getAndClear(groupName);
-          const summary = await geminiService.summarizeGroupChat(groupName, msgs);
+          const style = targetStore.isCasualGroup(groupName) ? 'casual' : 'academic';
+          const summary = await geminiService.summarizeGroupChat(groupName, msgs, style);
           if (summary) quietQueue.enqueue(`📰 Rangkuman [${groupName}]`, summary);
         } else {
           await summarizeGroupAndSend(groupName);
@@ -435,15 +475,32 @@ async function main() {
       }
     }
 
-    // MODE B & C & D: Analisa Info Penting / Tugas / Ajakan Meeting / Jadwal Mendadak
+    // MODE B & C & D: Analisa Info Penting / Tugas / Perubahan Deadline / Perubahan Jadwal Kelas
     try {
+      const knownCourses = scheduleStore.getAll().map((s) => s.course);
       const extracted = await geminiService.analyzeMessage(messageText, {
         groupName,
         senderName,
         timestamp,
+        isCasualGroup: targetStore.isCasualGroup(groupName),
+        knownCourses,
       });
 
-      if (!extracted || !extracted.is_actionable) {
+      if (!extracted) return;
+
+      // 1. Cek Perubahan Jadwal Kelas Hari Ini (Pindah ruang / Online / Libur)
+      if (extracted.schedule_change?.is_schedule_change && extracted.schedule_change.course) {
+        const sc = extracted.schedule_change;
+        const updatedSched = scheduleStore.applyTodayOverride(sc.course, sc.status, sc.note, timestamp);
+        const statusLabel =
+          sc.status === 'CANCELED' ? 'LIBUR / DIBATALKAN' : sc.status === 'ONLINE' ? 'PINDAH ONLINE' : 'PINDAH RUANG / JAM';
+        await telegramService.sendMessage(
+          `🎓🚨 <b>PERUBAHAN JADWAL KELAS TERDETEKSI!</b>\n\n📚 <b>Mata Kuliah:</b> <b>${sc.course}</b>\n🏷️ <b>Status:</b> <code>${statusLabel}</code>\n📝 <b>Keterangan:</b> ${sc.note}\n🏢 <b>Sumber:</b> ${groupName} (${senderName})\n${updatedSched ? '\n✅ <i>Jadwal hari ini di Web Dashboard sudah diperbarui otomatis!</i>' : ''}`,
+          'HTML'
+        );
+      }
+
+      if (!extracted.is_actionable) {
         return;
       }
 
@@ -452,6 +509,32 @@ async function main() {
       console.log(`   Judul: ${extracted.title}`);
       console.log(`   Deadline: ${extracted.deadline || 'Tanpa deadline'}`);
       console.log(`   Urgensi: ${extracted.urgency}`);
+
+      // 2. Auto-Update Deadline jika tugas/matkul yang sama sudah ada & deadlinenya berubah!
+      const matchQuery = extracted.course_or_subject || extracted.title || '';
+      const existingTask = taskStore.findMatchingPendingTask(matchQuery, groupName);
+      if (existingTask && extracted.deadline && existingTask.deadlineIso !== extracted.deadline) {
+        const oldDl = existingTask.deadlineIso
+          ? new Date(existingTask.deadlineIso).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' })
+          : 'Tanpa deadline';
+        const newDl = new Date(extracted.deadline).toLocaleString('id-ID', { dateStyle: 'full', timeStyle: 'short' });
+
+        const updatedTask = taskStore.updateTask(existingTask.id, {
+          deadlineIso: extracted.deadline,
+          remindedH1Hour: false,
+          locationOrLink: extracted.location_or_link || existingTask.locationOrLink,
+          summary: `${existingTask.summary} [Update: ${extracted.summary || 'Deadline diperbarui'}]`,
+        });
+
+        console.log(`   🔄 [Auto-Update Deadline] "${existingTask.title}": ${oldDl} -> ${newDl}`);
+        if (updatedTask) {
+          await telegramService.sendMessage(
+            `🔄📅 <b>DEADLINE TUGAS DIPERBARUI OTOMATIS!</b>\n\n📋 <b>Tugas:</b> <b>${updatedTask.title}</b>\n🏢 <b>Grup:</b> ${groupName} (${senderName})\n❌ <b>Deadline Lama:</b> <s>${oldDl}</s>\n✅ <b>Deadline Baru:</b> <b>${newDl}</b>\n\n📝 <i>${extracted.summary || 'Perubahan deadline terdeteksi dari chat grup.'}</i>`,
+            'HTML'
+          );
+        }
+        return;
+      }
 
       // Check duplicate
       const isDup = taskStore.isDuplicate(
@@ -516,6 +599,35 @@ async function main() {
       return;
     }
     await telegramService.sendDeletedMessageAlert(groupName, senderName, originalText);
+  });
+
+  // 3B. Encrypted Self-Chat Password & Secret Backup Vault (membaca pesan ke nomor sendiri)
+  whatsAppService.setSelfChatHandler(async ({ messageText, hasImage }) => {
+    console.log(`🔐 [Self-Chat Vault] Menganalisis pesan/screenshot ke nomor sendiri...`);
+    const secrets = await geminiService.extractSecretsFromSelfChat(messageText);
+    if (secrets.length === 0) {
+      console.log('   ⏭️ [Self-Chat Vault] Bukan sandi/rahasia, dilewati.');
+      return;
+    }
+
+    const savedLabels: string[] = [];
+    for (const s of secrets) {
+      const res = vaultStore.upsertEntry({
+        service: s.service,
+        username: s.username,
+        secret: s.secret,
+        category: s.category,
+        notes: s.notes || (hasImage ? 'Diekstrak dari screenshot WA Self-Chat' : 'Diekstrak dari teks WA Self-Chat'),
+        source: 'WA Self-Chat',
+      });
+      savedLabels.push(`• <b>${res.entry.service}</b> (${res.entry.username || '-'}) — ${res.updated ? 'Diperbarui' : 'Baru'}`);
+    }
+
+    console.log(`   ✅ [Self-Chat Vault] ${secrets.length} sandi berhasil dibackup terenkripsi!`);
+    await telegramService.sendMessage(
+      `🔐 <b>BACKUP SANDI OTOMATIS (TERENKRIPSI AES-256)</b>\n\nBerhasil menyimpan <b>${secrets.length} data</b> dari chat WA nomor sendiri:\n${savedLabels.join('\n')}\n\n🛡️ <i>Password disembunyikan di Telegram demi keamanan. Lihat/salin kapan saja di Web Dashboard → Tab Backup Sandi.</i>`,
+      'HTML'
+    );
   });
 
   // 4. Graceful Shutdown agar sesi WA tidak bentrok (440) atau korup saat PM2 restart

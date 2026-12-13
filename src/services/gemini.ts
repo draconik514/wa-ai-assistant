@@ -15,6 +15,14 @@ export interface VipAnalysis {
 
 export interface ExtractedTask {
   is_actionable: boolean;
+  is_deadline_update?: boolean;
+  course_or_subject?: string | null;
+  schedule_change?: {
+    is_schedule_change: boolean;
+    course: string;
+    status: 'MOVED' | 'ONLINE' | 'CANCELED';
+    note: string;
+  } | null;
   type?:
     | 'AJAKAN_MEETING'
     | 'AJAKAN_KETEMU'
@@ -31,6 +39,26 @@ export interface ExtractedTask {
   location_or_link?: string | null;
   urgency?: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
   confidence_score?: number;
+}
+
+export interface ParsedFinanceEntry {
+  type: 'EXPENSE' | 'INCOME';
+  amount: number;
+  category: string;
+  title: string;
+  merchant?: string | null;
+  paymentMethod?: string | null;
+  items?: string[];
+  dateIso?: string | null;
+  notes?: string | null;
+}
+
+export interface ExtractedSecretItem {
+  service: string;
+  username: string;
+  secret: string;
+  category: 'AKUN' | 'EMAIL' | 'HOSTING' | 'BANK' | 'CATATAN' | 'LAINNYA';
+  notes?: string | null;
 }
 
 export class GeminiService {
@@ -154,60 +182,80 @@ export class GeminiService {
   }
 
   private cleanJson(text: string): string {
-    return text.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+    let cleaned = text.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
+    const firstBrace = cleaned.indexOf('{');
+    const firstBracket = cleaned.indexOf('[');
+    const start =
+      firstBrace === -1
+        ? firstBracket
+        : firstBracket === -1
+        ? firstBrace
+        : Math.min(firstBrace, firstBracket);
+    const endBrace = cleaned.lastIndexOf('}');
+    const endBracket = cleaned.lastIndexOf(']');
+    const end = Math.max(endBrace, endBracket);
+    if (start !== -1 && end !== -1 && end > start) {
+      cleaned = cleaned.slice(start, end + 1);
+    }
+    return cleaned.replace(/,\s*([}\]])/g, '$1');
+  }
+
+  private safeParseJson<T>(raw: string | null): T | null {
+    if (!raw) return null;
+    try {
+      return JSON.parse(this.cleanJson(raw)) as T;
+    } catch (err) {
+      console.error('[AI] Safe JSON parse error:', err);
+      return null;
+    }
   }
 
   public async analyzeMessage(
     messageText: string,
-    context: { groupName: string; senderName: string; timestamp: Date }
+    context: { groupName: string; senderName: string; timestamp: Date; isCasualGroup?: boolean; knownCourses?: string[] }
   ): Promise<ExtractedTask | null> {
     if (messageText.trim().length < 10) {
       return null;
     }
 
     const currentDateStr = context.timestamp.toISOString();
+    const tzOffset = '+08:00';
+    const coursesHint = context.knownCourses?.length
+      ? `Daftar mata kuliah pengguna: ${context.knownCourses.join(', ')}`
+      : '';
 
     const prompt = `
-Anda adalah AI Executive Assistant yang bertugas mendengarkan percakapan penting di WhatsApp (grup & personal) dan secara cerdas mendeteksi:
-1. Ajakan Meeting / Rapat (online via Zoom/Google Meet atau offline)
-2. Ajakan Ketemu / Janji Temu / Diskusi langsung
-3. Jadwal Mendadak / Perubahan Jadwal (misal: kuliah diganti, dosen berhalangan, jadwal sidang/praktikum mendadak)
-4. Deadline Akreditasi & Pengumpulan Berkas / Borang Prodi
-5. Tugas Kuliah / Deadline Form / Dokumen penting
-
-Waktu referensi saat ini (Current Reference Time): ${currentDateStr}
-Asal Obrolan / Grup: "${context.groupName}"
+Anda adalah AI Academic & Executive Assistant yang sangat teliti menganalisis pesan WhatsApp.
+Waktu referensi saat ini: ${currentDateStr} (Timezone lokal pengguna: ${tzOffset} / WITA).
+Asal Obrolan / Grup: "${context.groupName}" (${context.isCasualGroup ? 'Grup Santai/Hobi' : 'Grup Akademik/Penting'})
 Pengirim: "${context.senderName}"
+${coursesHint}
 
 Pesan WhatsApp:
 """
 ${messageText}
 """
 
-Tugas Anda:
-1. Analisis apakah pesan ini memuat salah satu hal di atas yang membutuhkan perhatian, pencatatan jadwal, atau tindakan nyata (is_actionable = true).
-2. Obrolan gosip biasa, basa-basi santai, salam ("assalamualaikum", "pagi pak"), stiker, atau info tanpa jadwal/tugas adalah BUKAN actionable (is_actionable = false).
-3. Jika actionable, tentukan:
-   - type: Pilih salah satu: "AJAKAN_MEETING" | "AJAKAN_KETEMU" | "JADWAL_MENDADAK" | "DEADLINE_AKREDITASI" | "TUGAS_KULIAH" | "PENGUMPULAN_BERKAS" | "EVENT_ACARA" | "LAINNYA"
-   - title: Judul singkat padat & jelas (maksimal 7 kata)
-   - summary: Ringkasan padat siapa yang mengajak/mengumumkan, apa agendanya, dan siapa yang dituju
+ATURAN KETAT:
+1. OBROLAN NONGKRONG / BASA-BASI / CANDAAN / AJAKAN MAIN SANTAI (bukan tugas kuliah, bukan dosen, bukan rapat kerja tugas kelompok) = is_actionable: false!
+2. JANGAN PERNAH MENGARANG ATAU MENEBAK TANGGAL DEADLINE! Hanya isi field "deadline" (ISO 8601 dengan offset ${tzOffset}) jika pesan secara EKSPILISIT menyebutkan tanggal/hari/jam pasti (misal "tanggal 30", "besok jam 14.00", "Jumat 23:59"). Jika tanggal tidak disebutkan atau masih samar ("nanti", "secepatnya"), WAJIB isi deadline: null.
+3. DETEKSI PERUBAHAN DEADLINE TUGAS: Jika pesan mengabarkan perubahan/perpanjangan/pengunduran deadline tugas yang sudah ada (misal: "deadline basic pemrograman diundur jadi tanggal 30"), set "is_actionable": true, "is_deadline_update": true, dan isi "course_or_subject" dengan nama mata kuliah/tugasnya (misal "Basic Pemrograman").
+4. DETEKSI PERUBAHAN JADWAL KELAS HARI INI: Jika dosen/komting mengumumkan kelas pindah ruang, jadi online Zoom/Meet, atau libur/dibatalkan, isi object "schedule_change" dengan { "is_schedule_change": true, "course": "Nama Matkul", "status": "MOVED"|"ONLINE"|"CANCELED", "note": "ringkasan singkat ruang/link/alasan" }. Jika bukan perubahan jadwal kelas, isi null.
+5. Jika actionable, tentukan:
+   - type: "AJAKAN_MEETING" | "AJAKAN_KETEMU" | "JADWAL_MENDADAK" | "DEADLINE_AKREDITASI" | "TUGAS_KULIAH" | "PENGUMPULAN_BERKAS" | "EVENT_ACARA" | "LAINNYA"
+   - title: Judul singkat padat (maksimal 7 kata)
+   - summary: Ringkasan padat fakta pasti saja
    - action_required: Tindakan nyata yang harus dilakukan
-   - deadline: Waktu jadwal pertemuan, rapat, atau deadline dalam format ISO 8601 (contoh: 2026-11-12T14:00:00+07:00). Jika tidak ada tanggal sama sekali, isi null.
-   - location_or_link: Lokasi pertemuan fisik atau link platform (contoh: "Google Meet", "Zoom"). Jika tidak ada, isi null.
+   - deadline: ISO 8601 (${tzOffset}) HANYA jika jelas di pesan, selain itu null
+   - location_or_link: Lokasi/ruang/link Zoom jika ada, selain itu null
    - urgency: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL"
-   - confidence_score: angka 0.0 sampai 1.0
+   - confidence_score: 0.0 sampai 1.0
 
-Kembalikan HANYA format JSON valid tanpa tanda blok markdown atau penjelasan lain di luar JSON.
+Kembalikan HANYA JSON valid tanpa markdown fence atau komentar.
 `;
 
-    try {
-      const responseText = await this.callAI(prompt, true, 0.1);
-      if (!responseText) return null;
-      return JSON.parse(this.cleanJson(responseText)) as ExtractedTask;
-    } catch (err) {
-      console.error('[AI] Error parsing analyzeMessage JSON:', err);
-      return null;
-    }
+    const responseText = await this.callAI(prompt, true, 0.1);
+    return this.safeParseJson<ExtractedTask>(responseText);
   }
 
   public async analyzeVipMessage(
@@ -251,7 +299,8 @@ Berikan output JSON valid:
 
   public async summarizeGroupChat(
     groupName: string,
-    messages: BufferedMessage[]
+    messages: BufferedMessage[],
+    style: 'academic' | 'casual' = 'academic'
   ): Promise<string | null> {
     if (messages.length === 0) return null;
 
@@ -262,28 +311,53 @@ Berikan output JSON valid:
       })
       .join('\n');
 
-    const prompt = `
-Rangkum percakapan grup WhatsApp "${groupName}" berikut ini agar pengguna tidak perlu membaca chat satu per satu.
+    const prompt =
+      style === 'academic'
+        ? `
+Anda adalah asisten kuliah yang HANYA merangkum informasi PASTI & PENTING berkaitan dengan perkuliahan, dosen, mata kuliah, tugas, praktikum, jadwal kelas, ujian, atau pengumuman resmi kampus dari grup "${groupName}".
+ABAIKAN SEPENUHNYA obrolan nongkrong, ajakan main/ngopi, candaan, gosip, atau chat yang tidak berkaitan dengan kuliah/tugas!
+Jika seluruh isi transkrip ternyata hanya obrolan santai/nongkrong tanpa info kuliah penting, balas persis dengan kata: NO_IMPORTANT_INFO
 
 Transkrip Percakapan (${messages.length} pesan):
 """
 ${transcript}
 """
 
-Buat rangkuman padat, rapi, dan mudah dibaca dalam bahasa Indonesia dengan format:
-📌 Topik Utama:
+Jika ADA info kuliah/dosen/tugas penting, buat rangkuman padat dalam Bahasa Indonesia:
+🎓 Info Dosen & Mata Kuliah:
 - ...
 
-💡 Info / Keputusan Penting:
+📅 Tugas / Perubahan Jadwal / Deadline Pasti:
 - ... (jika tidak ada, tulis "Tidak ada")
 
-📅 Tugas / Ajakan / Jadwal:
+📎 Materi / Link Penting:
 - ... (jika tidak ada, tulis "Tidak ada")
 
-Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja agar rapi saat dikirim ke Telegram.
+Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja.
+`
+        : `
+Rangkum percakapan grup santai/hobi/project "${groupName}" berikut ini agar pengguna langsung tahu info menarik, ide, tools, atau diskusi utamanya.
+
+Transkrip Percakapan (${messages.length} pesan):
+"""
+${transcript}
+"""
+
+Buat rangkuman padat dalam Bahasa Indonesia:
+✨ Topik & Info Menarik:
+- ...
+
+💡 Resource / Link / Insight Tambahan:
+- ... (jika tidak ada, tulis "Tidak ada")
+
+Jangan gunakan tanda markdown ** (bintang dua), gunakan teks polos atau bullet "-" saja.
 `;
 
-    return this.callAI(prompt, false, 0.2);
+    const res = await this.callAI(prompt, false, 0.2);
+    if (!res || res.trim().toUpperCase().includes('NO_IMPORTANT_INFO')) {
+      return null;
+    }
+    return res;
   }
 
   /**
@@ -621,6 +695,199 @@ Kembalikan JSON valid saja:
       label: `Link dari ${groupName}`,
       category: fallbackCategory,
     };
+  }
+
+  /**
+   * Analisis foto struk belanja atau screenshot bukti transfer/QRIS dengan Gemini Vision
+   */
+  public async analyzeReceiptImage(
+    buffer: Buffer,
+    mimeType: string,
+    caption?: string
+  ): Promise<ParsedFinanceEntry | null> {
+    if (!this.ai) return null;
+    try {
+      const prompt = `
+Anda adalah AI akuntan pribadi yang membaca foto struk belanja, nota, atau screenshot bukti pembayaran QRIS / transfer bank / e-wallet Indonesia.
+${caption ? `Catatan tambahan dari pengguna: "${caption}"` : ''}
+Tanggal sekarang: ${new Date().toISOString()}
+
+Ekstrak data transaksi secara akurat ke dalam JSON valid SAJA:
+{
+  "type": "EXPENSE" atau "INCOME" (gunakan INCOME hanya jika ini bukti uang masuk/transfer diterima/gaji/kiriman),
+  "amount": angka bulat total nominal rupiah TANPA titik/koma/Rp (misal 45000),
+  "category": pilih salah satu: "Makan & Minum" | "Transport" | "Kuliah & Buku" | "Belanja" | "Tagihan & Kuota" | "Hiburan" | "Pemasukan / Kiriman" | "Lainnya",
+  "title": "Deskripsi singkat transaksi (maks 7 kata)",
+  "merchant": "Nama toko/merchant/pengirim jika terlihat, atau null",
+  "paymentMethod": "QRIS" | "Transfer Bank" | "E-Wallet" | "Tunai" | "Kartu" | null,
+  "items": ["item 1 (harga)", "item 2 (harga)"],
+  "dateIso": "ISO 8601 tanggal transaksi jika jelas di struk, atau null",
+  "notes": "Catatan singkat tambahan jika ada, atau null"
+}
+Jika gambar BUKAN struk/bukti pembayaran/transaksi keuangan, kembalikan { "amount": 0 }.
+`;
+      const response = await this.ai.models.generateContent({
+        model: config.gemini.model,
+        contents: [
+          {
+            inlineData: {
+              data: buffer.toString('base64'),
+              mimeType: mimeType || 'image/jpeg',
+            },
+          },
+          prompt,
+        ],
+        config: {
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+        },
+      });
+      aiUsageStore.recordSuccess('gemini', {
+        promptTokens: response.usageMetadata?.promptTokenCount,
+        completionTokens: response.usageMetadata?.candidatesTokenCount,
+        totalTokens: response.usageMetadata?.totalTokenCount,
+      });
+      const parsed = this.safeParseJson<ParsedFinanceEntry>(response.text || '');
+      if (!parsed || !parsed.amount || parsed.amount <= 0) return null;
+      return {
+        type: parsed.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
+        amount: Math.round(Number(parsed.amount)),
+        category: parsed.category || 'Lainnya',
+        title: parsed.title || parsed.merchant || 'Transaksi Struk',
+        merchant: parsed.merchant || null,
+        paymentMethod: parsed.paymentMethod || 'QRIS/Struk',
+        items: Array.isArray(parsed.items) ? parsed.items : [],
+        dateIso: parsed.dateIso || null,
+        notes: parsed.notes || caption || null,
+      };
+    } catch (err: any) {
+      aiUsageStore.recordError('gemini', err?.message || String(err));
+      console.error('[AI] Error analyzeReceiptImage:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Parse teks catatan keuangan cepat (misal: "25k kopi + nasi goreng", "500rb kiriman ortu")
+   */
+  public async parseFinanceText(
+    text: string,
+    defaultType: 'EXPENSE' | 'INCOME' = 'EXPENSE'
+  ): Promise<ParsedFinanceEntry | null> {
+    const prompt = `
+Ekstrak catatan keuangan berbahasa Indonesia berikut ke JSON valid:
+Teks: "${text}"
+Tipe default: "${defaultType}"
+
+Format JSON:
+{
+  "type": "EXPENSE" | "INCOME",
+  "amount": angka bulat rupiah (contoh "25k" -> 25000, "1.5jt" -> 1500000),
+  "category": "Makan & Minum" | "Transport" | "Kuliah & Buku" | "Belanja" | "Tagihan & Kuota" | "Hiburan" | "Pemasukan / Kiriman" | "Lainnya",
+  "title": "Deskripsi singkat rapi",
+  "paymentMethod": "Tunai" | "QRIS" | "Transfer Bank" | null
+}
+`;
+    const raw = await this.callAI(prompt, true, 0.1);
+    const parsed = this.safeParseJson<ParsedFinanceEntry>(raw);
+    if (parsed && parsed.amount > 0) {
+      return {
+        type: parsed.type === 'INCOME' ? 'INCOME' : defaultType,
+        amount: Math.round(Number(parsed.amount)),
+        category: parsed.category || (defaultType === 'INCOME' ? 'Pemasukan / Kiriman' : 'Lainnya'),
+        title: parsed.title || text.slice(0, 60),
+        paymentMethod: parsed.paymentMethod || null,
+      };
+    }
+
+    // Fallback regex cepat jika AI limit
+    const m = text.match(/(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/i);
+    if (!m) return null;
+    let num = parseFloat(m[1].replace(/\./g, '').replace(',', '.'));
+    const unit = (m[2] || '').toLowerCase();
+    if (unit === 'jt' || unit === 'juta') num *= 1_000_000;
+    else if (unit === 'rb' || unit === 'ribu' || unit === 'k') num *= 1_000;
+    const title = text.replace(m[0], '').trim() || (defaultType === 'INCOME' ? 'Pemasukan' : 'Pengeluaran');
+    return {
+      type: defaultType,
+      amount: Math.round(num),
+      category: defaultType === 'INCOME' ? 'Pemasukan / Kiriman' : 'Lainnya',
+      title,
+      paymentMethod: null,
+    };
+  }
+
+  /**
+   * Second Brain: Merangkum & mengelompokkan materi kuliah berdasarkan mata kuliah
+   */
+  public async summarizeAcademicMaterial(params: {
+    fileName?: string | null;
+    textContent: string;
+    groupName: string;
+    knownCourses?: string[];
+  }): Promise<{ course: string; title: string; summaryPoints: string[] } | null> {
+    const prompt = `
+Anda adalah asisten Second Brain kuliah. Analisis file/materi/foto papan tulis berikut dari grup "${params.groupName}".
+${params.fileName ? `Nama file: "${params.fileName}"` : ''}
+${params.knownCourses?.length ? `Daftar mata kuliah yang sudah ada: ${params.knownCourses.join(', ')}` : ''}
+
+Isi/Teks:
+"""
+${params.textContent.slice(0, 3500)}
+"""
+
+Klasifikasikan ke dalam JSON valid SAJA:
+{
+  "course": "Nama Mata Kuliah yang rapi & konsisten (cocokkan dengan daftar jika mirip, atau 'Umum' jika tidak jelas)",
+  "title": "Judul materi singkat & jelas (maks 8 kata)",
+  "summaryPoints": ["Poin penting 1", "Poin penting 2", "Poin penting 3"]
+}
+`;
+    const raw = await this.callAI(prompt, true, 0.2);
+    const parsed = this.safeParseJson<{ course?: string; title?: string; summaryPoints?: string[] }>(raw);
+    if (!parsed) return null;
+    return {
+      course: parsed.course || 'Umum',
+      title: parsed.title || params.fileName || 'Materi Kuliah',
+      summaryPoints: Array.isArray(parsed.summaryPoints) ? parsed.summaryPoints.slice(0, 5) : [],
+    };
+  }
+
+  /**
+   * Ekstrak akun / sandi / catatan rahasia dari self-chat WA pemilik (teks maupun hasil OCR screenshot)
+   */
+  public async extractSecretsFromSelfChat(textContent: string): Promise<ExtractedSecretItem[]> {
+    if (!textContent || textContent.trim().length < 4) return [];
+    const prompt = `
+Anda adalah sistem Password & Secret Backup Vault pribadi milik pengguna.
+Pengguna mengirim pesan teks atau screenshot ke chat WhatsApp nomornya sendiri untuk menyimpan sandi/akun/rahasia agar tidak hilang.
+
+Isi Pesan / Hasil OCR Gambar:
+"""
+${textContent.slice(0, 3000)}
+"""
+
+Tugas Anda:
+- Deteksi apakah isi di atas mengandung password, PIN, akun login (email/username + password), API key, token, atau catatan rahasia.
+- Jika BUKAN sandi/akun/rahasia (misalnya sekadar kirim file tugas/laporan biasa, link artikel, atau tes pesan), kembalikan: { "items": [] }
+- Jika ADA sandi/akun/rahasia, ekstrak SEMUA pasangan akun yang terlihat ke JSON valid:
+{
+  "items": [
+    {
+      "service": "Nama layanan/website/akun (misal: IDwebhost, Gmail, Kampus, WiFi, GitHub)",
+      "username": "Email / username / nomor HP jika ada, atau '-'",
+      "secret": "Password / PIN / token / isi rahasia persis seperti tertulis",
+      "category": "AKUN" | "EMAIL" | "HOSTING" | "BANK" | "CATATAN" | "LAINNYA",
+      "notes": "Konteks singkat jika ada, atau null"
+    }
+  ]
+}
+Kembalikan HANYA JSON valid.
+`;
+    const raw = await this.callAI(prompt, true, 0.1);
+    const parsed = this.safeParseJson<{ items?: ExtractedSecretItem[] }>(raw);
+    if (!parsed || !Array.isArray(parsed.items)) return [];
+    return parsed.items.filter((i) => i && typeof i.secret === 'string' && i.secret.trim().length > 0);
   }
 }
 

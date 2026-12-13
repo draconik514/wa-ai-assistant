@@ -9,3 +9,8 @@ data/links.json
 data/ai-usage.json
 data/activity.json
 data/contacts-map.json
+data/schedule.json
+data/finance.json
+data/materials.json
+data/materials/
+data/vault.enc.json

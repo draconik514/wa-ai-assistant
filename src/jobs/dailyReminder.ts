@@ -1,20 +1,151 @@
 import cron from 'node-cron';
 import { config } from '../config/env.js';
 import { taskStore } from '../storage/taskStore.js';
+import { scheduleStore, DAY_NAMES_ID } from '../storage/scheduleStore.js';
+import { financeStore } from '../storage/financeStore.js';
 import { telegramService } from '../services/telegram.js';
 import { mailerService } from '../services/mailer.js';
 
-export function runDailyReminder() {
-  console.log('[Scheduler] Running daily reminder job...');
-  const activeTasks = taskStore.getActivePending();
+async function fetchTodayWeatherSummary(): Promise<string> {
+  const lat = process.env.WEATHER_LAT || '-0.8917';
+  const lon = process.env.WEATHER_LON || '119.8707';
+  const city = process.env.WEATHER_CITY || 'Lokasi Kampus';
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1`;
+    const res = await fetch(url, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return 'Tidak tersedia';
+    const data = (await res.json()) as any;
+    const tMin = data?.daily?.temperature_2m_min?.[0];
+    const tMax = data?.daily?.temperature_2m_max?.[0];
+    const rain = data?.daily?.precipitation_probability_max?.[0];
+    if (typeof tMin === 'number' && typeof tMax === 'number') {
+      const rainText = typeof rain === 'number' ? `, peluang hujan ${rain}%` : '';
+      return `${city}: ${Math.round(tMin)}°C–${Math.round(tMax)}°C${rainText}`;
+    }
+  } catch {}
+  return 'Tidak tersedia';
+}
 
-  telegramService.sendDailyDigest(activeTasks).catch((err) => {
-    console.error('[Scheduler] Telegram daily digest error:', err);
+export async function runDailyReminder() {
+  console.log('[Scheduler] Running Morning Executive Briefing...');
+  const now = new Date();
+  const activeTasks = taskStore.getActivePending();
+  const todayClasses = scheduleStore.getToday(now);
+  const todayStr = scheduleStore.getTodayDateStr(now);
+  const fin = financeStore.getSummary(now);
+  const weather = await fetchTodayWeatherSummary();
+
+  const todayLabel = now.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const classLines =
+    todayClasses.length > 0
+      ? todayClasses
+          .map((c, i) => {
+            const ov =
+              c.overrideDate === todayStr && c.overrideStatus && c.overrideStatus !== 'NORMAL'
+                ? ` ⚠️ [${c.overrideStatus}: ${c.overrideNote || ''}]`
+                : '';
+            return `${i + 1}. <b>${c.startTime}-${c.endTime}</b> — <b>${c.course}</b> (${c.room || '-'})${ov}`;
+          })
+          .join('\n')
+      : '<i>Tidak ada kelas terjadwal hari ini.</i>';
+
+  const taskLines =
+    activeTasks.length > 0
+      ? activeTasks
+          .slice(0, 8)
+          .map((t, i) => {
+            const dl = t.deadlineIso
+              ? new Date(t.deadlineIso).toLocaleString('id-ID', {
+                  weekday: 'short',
+                  day: 'numeric',
+                  month: 'short',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : 'Tanpa deadline';
+            return `${i + 1}. <b>${t.title}</b> — ⏰ ${dl}`;
+          })
+          .join('\n')
+      : '<i>Tidak ada tugas aktif!</i>';
+
+  const fmtRp = (n: number) => 'Rp ' + Math.round(n).toLocaleString('id-ID');
+
+  const briefing = `
+☀️ <b>MORNING EXECUTIVE BRIEFING</b>
+📅 ${todayLabel}
+🌤️ <b>Cuaca:</b> ${weather}
+
+🎓 <b>JADWAL KULIAH HARI INI (${todayClasses.length}):</b>
+${classLines}
+
+📝 <b>TUGAS & DEADLINE AKTIF (${activeTasks.length}):</b>
+${taskLines}
+
+💸 <b>KEUANGAN MINGGU INI:</b>
+• Pengeluaran: <b>${fmtRp(fin.week.expense)}</b> / ${fmtRp(fin.config.weeklyBudget)} (<b>${fin.weeklyBudgetPct}%</b>)
+• Sisa Budget Mingguan: <b>${fmtRp(fin.weeklyBudgetRemaining)}</b>
+
+💪 <i>Semangat menjalani hari ini!</i>
+  `.trim();
+
+  telegramService.sendMessage(briefing, 'HTML').catch((err) => {
+    console.error('[Scheduler] Telegram morning briefing error:', err);
   });
 
   mailerService.sendDailyEmail(activeTasks).catch((err) => {
     console.error('[Scheduler] Email daily digest error:', err);
   });
+}
+
+/**
+ * Pengingat H-30 menit sebelum jadwal kuliah dimulai
+ */
+export async function checkUpcomingClassesH30() {
+  const now = new Date();
+  const todayStr = scheduleStore.getTodayDateStr(now);
+  const todayClasses = scheduleStore.getToday(now);
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  for (const cls of todayClasses) {
+    if (cls.lastRemindedDate === todayStr) continue;
+    if (cls.overrideDate === todayStr && cls.overrideStatus === 'CANCELED') continue;
+    const [hh, mm] = cls.startTime.split(':').map((n) => parseInt(n, 10));
+    if (isNaN(hh) || isNaN(mm)) continue;
+    const classMins = hh * 60 + mm;
+    const diff = classMins - nowMins;
+
+    if (diff > 0 && diff <= 35) {
+      const ovLine =
+        cls.overrideDate === todayStr && cls.overrideNote
+          ? `\n⚠️ <b>Info Perubahan:</b> ${cls.overrideNote}`
+          : '';
+      const msg = `
+🎓⏰ <b>PENGINGAT KULIAH ${diff} MENIT LAGI!</b>
+
+📚 <b>Mata Kuliah:</b> <b>${cls.course}</b>
+🕐 <b>Jam:</b> ${cls.startTime} - ${cls.endTime} (${DAY_NAMES_ID[cls.dayOfWeek]})
+📍 <b>Ruang:</b> ${cls.room || '-'}
+👨‍🏫 <b>Dosen:</b> ${cls.lecturer || '-'}${ovLine}
+
+⚡ <i>Yuk bersiap-siap sebelum kelas dimulai!</i>
+      `.trim();
+
+      const sent = await telegramService.sendMessage(msg, 'HTML');
+      if (sent) {
+        scheduleStore.updateItem(cls.id, { lastRemindedDate: todayStr });
+        console.log(`[Scheduler] H-30m class reminder sent for: ${cls.course}`);
+      }
+    }
+  }
 }
 
 /**
@@ -115,4 +246,9 @@ export function initDailyReminderJob() {
   cron.schedule('*/10 * * * *', () => {
     checkUpcomingH1Hour().catch((err) => console.error('[Scheduler] H-1 Hour check error:', err));
   });
+
+  // Cek pengingat kuliah H-30 menit setiap 5 menit
+  cron.schedule('*/5 * * * *', () => {
+    checkUpcomingClassesH30().catch((err) => console.error('[Scheduler] H-30m class reminder error:', err));
+  }, tzOpt);
 }

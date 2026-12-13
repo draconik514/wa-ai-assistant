@@ -22,6 +22,13 @@ import { config } from '../config/env.js';
 import { MatchMode, targetStore } from '../storage/targetStore.js';
 import { geminiService } from './gemini.js';
 
+export interface IncomingAttachment {
+  buffer: Buffer;
+  fileName: string;
+  mimeType: string;
+  fileType: 'PDF' | 'PPT' | 'DOC' | 'IMAGE';
+}
+
 export type OnMessageHandler = (data: {
   messageText: string;
   senderName: string;
@@ -33,6 +40,13 @@ export type OnMessageHandler = (data: {
   isMentioned: boolean;
   mode: MatchMode;
   timestamp: Date;
+  attachment?: IncomingAttachment | null;
+}) => Promise<void>;
+
+export type OnSelfChatHandler = (data: {
+  messageText: string;
+  timestamp: Date;
+  hasImage: boolean;
 }) => Promise<void>;
 
 export type OnDeletedHandler = (data: {
@@ -73,6 +87,11 @@ export class WhatsAppService {
   >();
   private onMessageCallback: OnMessageHandler | null = null;
   private onDeletedCallback: OnDeletedHandler | null = null;
+  private onSelfChatCallback: OnSelfChatHandler | null = null;
+
+  public setSelfChatHandler(handler: OnSelfChatHandler) {
+    this.onSelfChatCallback = handler;
+  }
   private isConnecting = false;
   private connected = false;
   private currentQrDataUrl: string | null = null;
@@ -587,11 +606,47 @@ export class WhatsAppService {
   }
 
   private async processIncomingMessage(msg: WAMessage): Promise<void> {
-    if (msg.key.fromMe) return;
     const remoteJid = msg.key.remoteJid;
     if (!remoteJid || remoteJid === 'status@broadcast' || !msg.message) return;
 
     const isGroup = remoteJid.endsWith('@g.us');
+
+    // Khusus Self-Chat ("Kirim pesan ke diri sendiri") untuk Backup Sandi & Rahasia otomatis
+    if (msg.key.fromMe) {
+      if (isGroup || !this.onSelfChatCallback) return;
+      const keyAny = msg.key as any;
+      const altJid: string = keyAny.remoteJidAlt || keyAny.senderPn || '';
+      const selfNum = targetStore.getSelfVaultNumber();
+      const myPhone = (this.sock?.user?.id || '').split(':')[0].split('@')[0];
+      const myLid = ((this.sock?.user as any)?.lid || '').split(':')[0].split('@')[0];
+      const resolvedSelf = remoteJid.endsWith('@lid')
+        ? altJid || (await this.resolvePhoneJidForLid(remoteJid))
+        : remoteJid;
+      const hay = `${remoteJid},${altJid},${resolvedSelf}`;
+      const isSelfChat =
+        (selfNum.length >= 8 && hay.includes(selfNum)) ||
+        (myPhone.length >= 8 && hay.includes(myPhone)) ||
+        (myLid.length >= 6 && hay.includes(myLid));
+
+      if (!isSelfChat) return;
+
+      const m = this.unwrapMessage(msg);
+      const hasImage = Boolean(m?.imageMessage);
+      let selfText = this.extractText(msg).trim();
+      const mediaRes = await this.extractMediaText(msg);
+      if (mediaRes.text) {
+        selfText = selfText ? `${selfText}\n\n${mediaRes.text}` : mediaRes.text;
+      }
+      if (!selfText || selfText.trim().length < 4) return;
+
+      const ts = msg.messageTimestamp ? new Date(Number(msg.messageTimestamp) * 1000) : new Date();
+      try {
+        await this.onSelfChatCallback({ messageText: selfText, timestamp: ts, hasImage });
+      } catch (err) {
+        console.error('[WhatsApp] Error in self-chat vault handler:', err);
+      }
+      return;
+    }
     let groupName = 'Chat Pribadi';
 
     if (isGroup) {
@@ -669,12 +724,12 @@ export class WhatsAppService {
     }
 
     let text = this.extractText(msg).trim();
-    const mediaText = await this.extractMediaText(msg);
-    if (mediaText) {
-      text = text ? `${text}\n\n${mediaText}` : mediaText;
+    const mediaRes = await this.extractMediaText(msg);
+    if (mediaRes.text) {
+      text = text ? `${text}\n\n${mediaRes.text}` : mediaRes.text;
     }
 
-    if (!text || text.trim().length === 0) return;
+    if ((!text || text.trim().length === 0) && !mediaRes.attachment) return;
 
     // Pilih JID balasan terbaik (utamakan nomor @s.whatsapp.net untuk chat pribadi jika tersedia)
     const preferredReplyJid = !isGroup && resolvedPnJid ? resolvedPnJid : remoteJid;
@@ -717,6 +772,7 @@ export class WhatsAppService {
           isMentioned: mentioned,
           mode: filterCheck.mode,
           timestamp,
+          attachment: mediaRes.attachment || null,
         });
       } catch (err) {
         console.error('[WhatsApp] Error in message handler callback:', err);
@@ -805,16 +861,31 @@ export class WhatsAppService {
     }
   }
 
-  private async extractMediaText(msg: WAMessage): Promise<string | null> {
+  private async extractMediaText(
+    msg: WAMessage
+  ): Promise<{ text: string | null; attachment?: IncomingAttachment | null }> {
     const m = this.unwrapMessage(msg);
-    if (!m) return null;
+    if (!m) return { text: null };
 
     const audioMsg = m.audioMessage;
     const imageMsg = m.imageMessage;
     const docMsg = m.documentMessage || m.documentWithCaptionMessage?.message?.documentMessage;
 
-    const isPdf = docMsg?.mimetype === 'application/pdf';
-    if (!audioMsg && !imageMsg && !isPdf) return null;
+    const docMime = (docMsg?.mimetype || '').toLowerCase();
+    const docName = (docMsg?.fileName || '').toLowerCase();
+    const isPdf = docMime === 'application/pdf' || docName.endsWith('.pdf');
+    const isPpt =
+      docMime.includes('presentation') ||
+      docMime.includes('powerpoint') ||
+      docName.endsWith('.ppt') ||
+      docName.endsWith('.pptx');
+    const isDoc =
+      docMime.includes('wordprocessingml') ||
+      docMime.includes('msword') ||
+      docName.endsWith('.doc') ||
+      docName.endsWith('.docx');
+
+    if (!audioMsg && !imageMsg && !isPdf && !isPpt && !isDoc) return { text: null };
 
     try {
       const normalizedMsg = { ...msg, message: m } as WAMessage;
@@ -829,7 +900,7 @@ export class WhatsAppService {
             }
           : undefined
       )) as Buffer;
-      if (!buffer || buffer.length === 0) return null;
+      if (!buffer || buffer.length === 0) return { text: null };
 
       if (audioMsg) {
         console.log('🎙️ [Media] Mendeteksi Voice Note, mentranskrip dengan Groq Whisper...');
@@ -837,27 +908,55 @@ export class WhatsAppService {
           buffer,
           audioMsg.mimetype || 'audio/ogg'
         );
-        return transcript ? `[Voice Note]: ${transcript}` : null;
+        return { text: transcript ? `[Voice Note]: ${transcript}` : null };
       }
 
       if (imageMsg) {
         console.log('🖼️ [Media] Mendeteksi Gambar, membaca isi teks/pengumuman dengan Gemini Vision...');
-        const info = await geminiService.extractTextFromImageOrPdf(
-          buffer,
-          imageMsg.mimetype || 'image/jpeg'
-        );
-        return info ? `[Isi Gambar]: ${info}` : null;
+        const mime = imageMsg.mimetype || 'image/jpeg';
+        const info = await geminiService.extractTextFromImageOrPdf(buffer, mime);
+        return {
+          text: info ? `[Isi Gambar]: ${info}` : null,
+          attachment: {
+            buffer,
+            fileName: `gambar_${Date.now()}.${mime.includes('png') ? 'png' : 'jpg'}`,
+            mimeType: mime,
+            fileType: 'IMAGE',
+          },
+        };
       }
 
       if (isPdf && docMsg) {
         console.log('📄 [Media] Mendeteksi Dokumen PDF, membaca isi dengan Gemini...');
+        const fileName = docMsg.fileName || `materi_${Date.now()}.pdf`;
         const info = await geminiService.extractTextFromImageOrPdf(buffer, 'application/pdf');
-        return info ? `[Isi Dokumen PDF "${docMsg.fileName || 'file.pdf'}"]: ${info}` : null;
+        return {
+          text: info ? `[Isi Dokumen PDF "${fileName}"]: ${info}` : `[Dokumen PDF "${fileName}"]`,
+          attachment: {
+            buffer,
+            fileName,
+            mimeType: 'application/pdf',
+            fileType: 'PDF',
+          },
+        };
+      }
+
+      if ((isPpt || isDoc) && docMsg) {
+        const fileName = docMsg.fileName || `dokumen_${Date.now()}.${isPpt ? 'pptx' : 'docx'}`;
+        return {
+          text: `[Dokumen ${isPpt ? 'PPT' : 'DOC'} "${fileName}"]`,
+          attachment: {
+            buffer,
+            fileName,
+            mimeType: docMsg.mimetype || 'application/octet-stream',
+            fileType: isPpt ? 'PPT' : 'DOC',
+          },
+        };
       }
     } catch (err) {
       console.error('[Media] Gagal memproses media WA:', err);
     }
-    return null;
+    return { text: null };
   }
 
   private async getGroupName(groupJid: string): Promise<string> {

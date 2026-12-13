@@ -155,6 +155,39 @@ export class TaskStore {
     return false;
   }
 
+  public findMatchingPendingTask(query: string, groupName?: string): TaskItem | null {
+    const q = query.toLowerCase().trim();
+    if (!q) return null;
+    const stopWords = new Set(['tugas', 'task', 'deadline', 'kuliah', 'mata', 'diubah', 'undur', 'diundur', 'jadi', 'tanggal', 'bulan', 'jam', 'untuk', 'yang', 'dari', 'dan', 'atau']);
+    const tokens = q
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !stopWords.has(t));
+
+    if (tokens.length === 0) return null;
+
+    const pending = this.tasks.filter((t) => t.status === 'PENDING');
+    let best: TaskItem | null = null;
+    let bestScore = 0;
+
+    for (const task of pending) {
+      const hay = `${task.title} ${task.summary} ${task.groupName}`.toLowerCase();
+      let score = 0;
+      for (const tok of tokens) {
+        if (hay.includes(tok)) score += 2;
+      }
+      if (groupName && task.groupName.toLowerCase() === groupName.toLowerCase()) {
+        score += 1;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = task;
+      }
+    }
+
+    return bestScore >= 2 ? best : null;
+  }
+
   public isDuplicate(summary: string, deadlineIso: string | null): boolean {
     return this.tasks.some((t) => {
       const sameSummary = t.summary.toLowerCase() === summary.toLowerCase();
