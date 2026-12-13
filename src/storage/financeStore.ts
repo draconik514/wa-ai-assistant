@@ -122,6 +122,23 @@ export class FinanceStore {
     return count;
   }
 
+  public toCsv(): string {
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const header = ['Tanggal', 'Tipe', 'Nominal', 'Kategori', 'Judul', 'Merchant', 'Metode', 'Sumber', 'Catatan'];
+    const rows = this.getAll().map((t) => [
+      t.dateIso,
+      t.type,
+      t.amount,
+      t.category,
+      t.title,
+      t.merchant || '',
+      t.paymentMethod || '',
+      t.source,
+      t.notes || '',
+    ]);
+    return [header.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\r\n');
+  }
+
   public getSummary(now: Date = new Date()) {
     const y = now.getFullYear();
     const m = now.getMonth();
