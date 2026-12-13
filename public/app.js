@@ -282,6 +282,7 @@ async function loadState() {
     renderFinance();
     renderMaterials();
     renderVault();
+    renderWakeup();
     adjustPollInterval(s.waConnected);
   } catch {
     // handled by 401 redirect or transient error
@@ -1295,6 +1296,88 @@ async function saveSelfVaultNumber() {
   const res = await api('/api/vault/self-number', { method: 'POST', body: JSON.stringify({ number }) });
   showToast(`Nomor WA Self-Chat diperbarui ke ${res.selfNumber}.`, 'success');
   await loadState();
+}
+
+// --- WAKEUP SUBUH SCHEDULER (ABAH) ---
+function renderWakeup() {
+  const w = appState?.wakeup;
+  if (!w) return;
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isAwakeToday = w.acknowledgedDate === todayStr;
+
+  const badge = document.getElementById('wakeupStatusBadge');
+  if (badge) {
+    if (!w.enabled) {
+      badge.textContent = 'Nonaktif';
+      badge.className = 'badge badge-LOW';
+    } else if (isAwakeToday) {
+      badge.textContent = 'Sudah Bangun Hari Ini';
+      badge.className = 'badge badge-MEDIUM';
+    } else {
+      badge.textContent = 'Aktif 05:00-06:00';
+      badge.className = 'badge badge-HIGH';
+    }
+  }
+
+  const nameEl = document.getElementById('wakeupNameLabel');
+  if (nameEl) nameEl.textContent = w.contactName || 'Abah';
+  const progEl = document.getElementById('wakeupProgressLabel');
+  if (progEl) progEl.textContent = `${(w.sentSlotsToday || []).length}/${(w.sendTimes || []).length} terkirim hari ini`;
+
+  const toggleBtn = document.getElementById('wakeupToggleBtn');
+  if (toggleBtn) toggleBtn.textContent = w.enabled ? 'Matikan' : 'Nyalakan';
+
+  const awakeBtn = document.getElementById('wakeupAwakeBtn');
+  if (awakeBtn) awakeBtn.textContent = isAwakeToday ? '🔄 Aktifkan Lagi Hari Ini' : '🌅 Sudah Bangun';
+
+  const msgInp = document.getElementById('wakeupMessageInput');
+  const phoneInp = document.getElementById('wakeupPhoneInput');
+  const timesInp = document.getElementById('wakeupTimesInput');
+  if (msgInp && document.activeElement !== msgInp) msgInp.value = w.message || '';
+  if (phoneInp && document.activeElement !== phoneInp) phoneInp.value = w.phoneNumber || '';
+  if (timesInp && document.activeElement !== timesInp) timesInp.value = (w.sendTimes || []).join(', ');
+}
+
+async function saveWakeup() {
+  const message = document.getElementById('wakeupMessageInput').value.trim();
+  const phoneNumber = document.getElementById('wakeupPhoneInput').value.trim();
+  const sendTimes = document.getElementById('wakeupTimesInput').value.trim();
+  if (!message || !phoneNumber) return;
+  await api('/api/wakeup', {
+    method: 'POST',
+    body: JSON.stringify({ message, phoneNumber, sendTimes }),
+  });
+  showToast('Pesan & jadwal Alarm Subuh untuk Abah disimpan!', 'success');
+  await loadState();
+}
+
+async function toggleWakeupEnabled() {
+  const cur = Boolean(appState?.wakeup?.enabled);
+  await api('/api/wakeup', { method: 'POST', body: JSON.stringify({ enabled: !cur }) });
+  showToast(!cur ? 'Alarm Subuh Abah diaktifkan!' : 'Alarm Subuh Abah dimatikan sementara.', 'info');
+  await loadState();
+}
+
+async function markWakeupAwake() {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isAwakeToday = appState?.wakeup?.acknowledgedDate === todayStr;
+  await api('/api/wakeup/awake', { method: 'POST', body: JSON.stringify({ reset: isAwakeToday }) });
+  showToast(isAwakeToday ? 'Pengiriman hari ini diaktifkan lagi.' : 'Sip! Sisa pengiriman ke Abah hari ini dihentikan.', 'success');
+  await loadState();
+}
+
+async function testWakeupSend() {
+  if (!confirm('Kirim 1x pesan tes sekarang ke nomor WA Abah?')) return;
+  const btn = document.getElementById('wakeupTestBtn');
+  btn.disabled = true;
+  try {
+    await api('/api/wakeup/test', { method: 'POST' });
+    showToast('Pesan tes berhasil dikirim ke WA Abah!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal kirim pesan tes.', 'error');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 switchPage(activePage);

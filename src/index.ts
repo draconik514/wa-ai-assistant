@@ -252,11 +252,13 @@ async function main() {
   }
 
   // 1. Initialize Cron Schedulers, Web Dashboard & Telegram Command Listener
-  initDailyReminderJob();
+  const boundSendReply = whatsAppService.sendReply.bind(whatsAppService);
+  initDailyReminderJob(boundSendReply);
   dashboardService.start(
     whatsAppService.getWaStatus.bind(whatsAppService),
     flushAllSummaries,
-    whatsAppService.resetSessionAndReconnect.bind(whatsAppService)
+    whatsAppService.resetSessionAndReconnect.bind(whatsAppService),
+    boundSendReply
   );
   telegramService.startCommandListener(
     flushAllSummaries,

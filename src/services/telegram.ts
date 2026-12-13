@@ -8,6 +8,7 @@ import { quietQueue } from '../storage/quietQueue.js';
 import { financeStore } from '../storage/financeStore.js';
 import { scheduleStore, DAY_NAMES_ID } from '../storage/scheduleStore.js';
 import { materialStore } from '../storage/materialStore.js';
+import { wakeupStore } from '../storage/wakeupStore.js';
 import { geminiService, VipAnalysis } from './gemini.js';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -494,6 +495,8 @@ ${this.escapeHtml(summaryText)}
       commands: [
         { command: 'kegiatan', description: 'Set aktivitas sekarang (/kegiatan 30m beli air)' },
         { command: 'kegiatan_off', description: 'Hapus status aktivitas sekarang' },
+        { command: 'bangun_abah', description: 'Set pesan otomatis bangun subuh ke Abah (05:00-06:00 5x)' },
+        { command: 'sudah_bangun', description: 'Stop sisa pengiriman alarm subuh ke Abah hari ini' },
         { command: 'status', description: 'Cek kesehatan VPS, RAM, Disk & koneksi WA' },
         { command: 'reset_wa', description: 'Reset sesi WhatsApp & minta QR Code baru di Dashboard' },
         { command: 'pause', description: 'Jeda notif VIP saat lagi chattan (/pause atau /pause Tiwi)' },
@@ -580,6 +583,9 @@ Kelola semua grup & kontak langsung dari Telegram:
 /balas <i>Nama Pesan</i> — Balas WA dari Telegram (misal: /balas Tiwi Iya bentar)
 /kegiatan <i>[durasi/jam] [aktivitas]</i> — Set kegiatan saat lagi off (misal: /kegiatan 30m beli air di luar)
 /kegiatan_off — Selesaikan / hapus status kegiatan sekarang
+/bangun_abah <i>[pesan baru]</i> — Lihat / ubah pesan otomatis 5x jam 05:00-06:00 ke Abah
+/bangun_abah_on | /bangun_abah_off — Nyalakan / matikan alarm subuh ke Abah
+/sudah_bangun — Hentikan sisa kiriman alarm subuh hari ini karena sudah bangun
 /pause <i>[Nama]</i> — Jeda notif & bot VIP saat lagi chattan langsung
 /resume <i>[Nama]</i> — Nyalakan lagi notif & bot VIP (/nyala)
 /status — Cek kesehatan VPS (RAM, Disk, Uptime & Status WA)
@@ -668,6 +674,42 @@ Kelola semua grup & kontak langsung dari Telegram:
     if (cmd === '/kegiatan_off' || cmd === '/selesai_kegiatan') {
       activityStore.clear();
       await this.sendMessage('✅ Status kegiatan kamu sudah dibersihkan. Mode balasan kembali normal!', 'HTML');
+      return;
+    }
+
+    if (cmd === '/bangun_abah') {
+      if (!arg) {
+        const w = wakeupStore.getConfig();
+        await this.sendMessage(
+          `⏰ <b>ALARM BANGUN SUBUH (${this.escapeHtml(w.contactName)})</b>\n\n• <b>Status:</b> ${w.enabled ? '✅ AKTIF' : '⏸️ NONAKTIF'}\n• <b>Nomor WA:</b> <code>${this.escapeHtml(w.phoneNumber)}</code>\n• <b>Jadwal (5x):</b> <code>${w.sendTimes.join(', ')}</code>\n• <b>Terkirim hari ini:</b> ${w.sentSlotsToday.length}/${w.sendTimes.length}\n• <b>Pesan saat ini:</b>\n<i>"${this.escapeHtml(w.message)}"</i>\n\n✏️ Ubah pesan: <code>/bangun_abah pa, bangun jam 5 subuh besok ada sidang</code>\n🔄 Toggle: <code>/bangun_abah_on</code> | <code>/bangun_abah_off</code> | <code>/sudah_bangun</code>`,
+          'HTML'
+        );
+        return;
+      }
+      const updated = wakeupStore.updateConfig({ message: arg, enabled: true });
+      await this.sendMessage(
+        `✅ <b>Pesan Alarm Subuh untuk ${this.escapeHtml(updated.contactName)} Diperbarui!</b>\n\n💬 <b>Pesan Baru:</b>\n<i>"${this.escapeHtml(updated.message)}"</i>\n⏰ Akan dikirim otomatis <b>${updated.sendTimes.length}x</b> (${updated.sendTimes.join(', ')}) ke <code>${updated.phoneNumber}</code>.`,
+        'HTML'
+      );
+      return;
+    }
+
+    if (cmd === '/bangun_abah_on') {
+      const w = wakeupStore.updateConfig({ enabled: true });
+      wakeupStore.resetAwakeToday();
+      await this.sendMessage(`✅ Alarm Bangun Subuh untuk <b>${this.escapeHtml(w.contactName)}</b> <b>DIAKTIFKAN</b> (${w.sendTimes.join(', ')}).`, 'HTML');
+      return;
+    }
+
+    if (cmd === '/bangun_abah_off') {
+      const w = wakeupStore.updateConfig({ enabled: false });
+      await this.sendMessage(`⏸️ Alarm Bangun Subuh untuk <b>${this.escapeHtml(w.contactName)}</b> <b>DINONAKTIFKAN</b> sementara.`, 'HTML');
+      return;
+    }
+
+    if (cmd === '/sudah_bangun') {
+      const w = wakeupStore.markAwakeToday();
+      await this.sendMessage(`🌅 <b>Sip, selamat pagi!</b> Sisa pengiriman otomatis ke <b>${this.escapeHtml(w.contactName)}</b> untuk hari ini dihentikan. Besok subuh aktif otomatis lagi.`, 'HTML');
       return;
     }
 
