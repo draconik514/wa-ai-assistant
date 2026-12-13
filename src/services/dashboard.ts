@@ -326,6 +326,17 @@ export class DashboardService {
           return;
         }
 
+        if (method === 'GET' && url === '/api/finance/export.csv') {
+          const csv = '\uFEFF' + financeStore.toCsv();
+          const dateStr = new Date().toISOString().slice(0, 10);
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="keuangan-${dateStr}.csv"`,
+          });
+          res.end(csv);
+          return;
+        }
+
         if (method === 'POST' && url === '/api/finance/budget') {
           const body = await this.readJsonBody(req);
           const cfg = financeStore.setBudget(
