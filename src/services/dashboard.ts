@@ -152,6 +152,12 @@ export class DashboardService {
           return;
         }
 
+        if (method === 'DELETE' && url === '/api/tasks') {
+          const deleted = taskStore.clearAll();
+          this.sendJson(res, 200, { ok: true, deleted });
+          return;
+        }
+
         if (method === 'DELETE' && url.startsWith('/api/tasks/')) {
           const id = url.split('/')[3];
           const ok = taskStore.deleteTask(id);

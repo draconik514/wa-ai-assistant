@@ -380,7 +380,9 @@ ${this.escapeHtml(summaryText)}
         { command: 'tugas', description: 'Lihat daftar tugas & deadline aktif' },
         { command: 'add_tugas', description: 'Tambah tugas manual (/add_tugas 6 desember jam 14.00 mandarin)' },
         { command: 'link', description: 'Lihat / cari link penting tersimpan (/link zoom)' },
-        { command: 'selesai', description: 'Tandai tugas selesai (contoh: /selesai 1)' },
+        { command: 'selesai', description: 'Tandai tugas selesai (/selesai 1 atau /selesai all)' },
+        { command: 'hapus_tugas', description: 'Hapus 1 atau semua tugas (/hapus_tugas 1 | all)' },
+        { command: 'hapus_semua_tugas', description: 'Hapus seluruh daftar tugas sekaligus' },
         { command: 'tanya', description: 'Tanya AI tentang tugas atau chat terbaru' },
         { command: 'balas', description: 'Balas WA dari Telegram (/balas Nama Pesan)' },
         { command: 'rangkum', description: 'Rangkum semua obrolan grup sekarang' },
@@ -672,10 +674,16 @@ Kelola semua grup & kontak langsung dari Telegram:
     const normalizedArg = arg.toLowerCase();
     const isClearAllTaskCmd =
       cmd === '/hapus_semua_tugas' ||
+      cmd === '/hapus_semua' ||
+      cmd === '/hapus_all' ||
       cmd === '/hapus_all_task' ||
       cmd === '/hapus_all_tasks' ||
       cmd === '/clear_tugas' ||
       cmd === '/clear_tasks' ||
+      cmd === '/del_all' ||
+      cmd === '/delete_all' ||
+      cmd === '/delete_all_task' ||
+      cmd === '/delete_all_tasks' ||
       (cmd === '/hapus_tugas' && (normalizedArg === 'all' || normalizedArg === 'semua'));
 
     if (isClearAllTaskCmd) {
@@ -722,9 +730,21 @@ Kelola semua grup & kontak langsung dari Telegram:
     }
 
     if (cmd === '/selesai') {
+      if (normalizedArg === 'all' || normalizedArg === 'semua') {
+        const doneCount = taskStore.markAllDone();
+        if (doneCount === 0) {
+          await this.sendMessage('ℹ️ Tidak ada tugas aktif yang perlu ditandai selesai.', 'HTML');
+        } else {
+          await this.sendMessage(
+            `✅ <b>${doneCount} tugas aktif</b> telah ditandai <b>SELESAI</b> semua!`,
+            'HTML'
+          );
+        }
+        return;
+      }
       const idx = parseInt(arg, 10);
       if (isNaN(idx) || idx < 1) {
-        await this.sendMessage('⚠️ Contoh: <code>/selesai 1</code> (cek nomornya lewat /tugas)', 'HTML');
+        await this.sendMessage('⚠️ Contoh: <code>/selesai 1</code> atau <code>/selesai all</code> (cek nomornya lewat /tugas)', 'HTML');
         return;
       }
       const doneTask = taskStore.markDoneByIndex(idx);

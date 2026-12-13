@@ -744,6 +744,17 @@ async function delTask(id) {
   await loadState();
 }
 
+async function delAllTasks() {
+  if (!confirm('Yakin ingin menghapus SEMUA tugas & deadline?')) return;
+  const res = await api('/api/tasks', { method: 'DELETE' });
+  if (res.deleted > 0) {
+    showToast(`Semua tugas berhasil dihapus (${res.deleted} tugas).`, 'success');
+  } else {
+    showToast('Daftar tugas sudah kosong.', 'info');
+  }
+  await loadState();
+}
+
 async function addTarget() {
   const category = document.getElementById('addCat').value;
   const value = document.getElementById('addVal').value.trim();

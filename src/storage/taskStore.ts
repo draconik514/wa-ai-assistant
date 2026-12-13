@@ -90,6 +90,18 @@ export class TaskStore {
     return target;
   }
 
+  public markAllDone(): number {
+    let count = 0;
+    for (const t of this.tasks) {
+      if (t.status === 'PENDING') {
+        t.status = 'DONE';
+        count++;
+      }
+    }
+    if (count > 0) this.save();
+    return count;
+  }
+
   public clearAll(): number {
     const count = this.tasks.length;
     if (count === 0) return 0;

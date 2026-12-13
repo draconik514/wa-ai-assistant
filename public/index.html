@@ -176,7 +176,10 @@
                   <button type="button" class="filter-tab" data-filter="ALL" onclick="setTaskFilter('ALL')">Semua</button>
                 </div>
               </div>
-              <button type="button" class="btn-primary btn-sm" onclick="openTaskModal()">+ Tambah Tugas</button>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn-red btn-sm" onclick="delAllTasks()">Hapus Semua</button>
+                <button type="button" class="btn-primary btn-sm" onclick="openTaskModal()">+ Tambah Tugas</button>
+              </div>
             </div>
             <div id="tasksList" class="scroll-list"></div>
           </section>
