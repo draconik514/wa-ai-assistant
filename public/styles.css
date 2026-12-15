@@ -1196,25 +1196,6 @@ body {
   border-color: rgba(99, 102, 241, 0.6);
   box-shadow: 0 4px 18px rgba(99, 102, 241, 0.2);
 }
-.wakeup-card {
-  margin-bottom: 18px;
-  border-left: 3px solid #f59e0b !important;
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(15, 19, 29, 0.92)) !important;
-}
-.wakeup-form {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1.2fr auto;
-  gap: 8px;
-  align-items: center;
-}
-@media (max-width: 900px) {
-  .wakeup-form {
-    grid-template-columns: 1fr;
-  }
-  .wakeup-form input[style*="span 2"] {
-    grid-column: span 1 !important;
-  }
-}
 .mini-grid-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
