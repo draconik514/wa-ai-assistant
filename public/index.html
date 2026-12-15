@@ -139,31 +139,6 @@
         </form>
       </section>
 
-      <!-- Wakeup Subuh Scheduler Banner (Khusus Bapak / Abah) -->
-      <section id="wakeupCard" class="panel wakeup-card" aria-label="Alarm Bangun Subuh Abah">
-        <div class="panel-head" style="margin-bottom: 10px;">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <span class="badge badge-HIGH" id="wakeupStatusBadge">Aktif</span>
-            <h2 class="panel-title" style="margin:0;">⏰ Alarm Bangun Subuh — <span id="wakeupNameLabel">Abah</span></h2>
-            <span class="muted mono" id="wakeupProgressLabel">0/5 terkirim hari ini</span>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap;">
-            <button type="button" class="btn-green btn-sm" id="wakeupAwakeBtn" onclick="markWakeupAwake()">🌅 Sudah Bangun</button>
-            <button type="button" class="btn-amber btn-sm" id="wakeupToggleBtn" onclick="toggleWakeupEnabled()">Matikan</button>
-            <button type="button" class="btn-ghost btn-sm" id="wakeupTestBtn" onclick="testWakeupSend()">📨 Tes Kirim 1x</button>
-          </div>
-        </div>
-        <form class="wakeup-form" onsubmit="event.preventDefault(); saveWakeup();">
-          <input id="wakeupMessageInput" placeholder="Tulis pesan custom untuk Abah..." required />
-          <input id="wakeupPhoneInput" placeholder="6282351750319" title="Nomor WA Abah" required />
-          <input id="wakeupTimesInput" placeholder="05:00, 05:15, 05:30, 05:45, 06:00" title="5 jadwal kirim otomatis" required />
-          <button type="submit" class="btn-primary btn-sm">Simpan Pesan Abah</button>
-        </form>
-        <div class="muted" style="font-size: 11.5px; margin-top: 8px;">
-          Otomatis kirim pesan WA 5x berturut-turut (05:00–06:00) setiap hari. Bisa juga atur lewat Telegram: <code>/bangun_abah pesan baru</code> atau <code>/sudah_bangun</code>.
-        </div>
-      </section>
-
       <!-- Telemetry Strip -->
       <section class="telemetry-grid" aria-label="Telemetri Sistem">
         <article class="metric-card">
