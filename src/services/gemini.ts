@@ -526,11 +526,13 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
     messageText: string,
     options?: {
       isBunda?: boolean;
+      isGuest?: boolean;
       allowBusyOrActivityMention?: boolean;
       recentTurns?: { role: string; text: string }[];
     }
   ): Promise<string | null> {
     const isBunda = options?.isBunda ?? senderName.toLowerCase().includes('bunda');
+    const isGuest = options?.isGuest ?? false;
     const activeActivity = activityStore.getActive();
     const allowBusy = options?.allowBusyOrActivityMention !== false;
     const activityContext =
@@ -551,7 +553,23 @@ Jawab dalam Bahasa Indonesia yang jelas dan langsung ke inti (jangan gunakan mar
         : `Beri tahu Tiwi dengan lembut (baru pertama kali ini saja) bahwa Abi lagi sibuk sebentar dan sebentar lagi langsung dihubungi, contoh: "Iyaa sayang sabar yah, Abi lagi sibuk sebentar, nanti langsung Abi kabarin ya cinta ❤️"`
       : `ATURAN SANGAT PENTING: JANGAN mengulang lagi kata "sibuk" atau kegiatan Abi (karena sudah diberi tahu sebelumnya!). Langsung balas dan tanggapi isi chat Tiwi dengan nyambung, romantis, penuh kasih sayang, perhatian, dan cinta sesuai alur obrolan!`;
 
-    const prompt = isBunda
+    const prompt = isGuest
+      ? `
+Anda bertindak sebagai asisten AI WhatsApp milik "Abi" yang sedang diuji coba (tes) oleh seorang tamu/kenalan ("${senderName}").${historyBlock}
+Pesan terbaru dari tamu:
+"""
+${messageText}
+"""
+
+Aturan WAJIB:
+1. Gunakan bahasa Indonesia yang ramah, santai, sopan, dan membantu (seperti teman/asisten teknis yang asik).
+2. DILARANG KERAS memakai panggilan romantis seperti "sayang", "cinta", "cantik", atau memanggil "Bunda".
+3. Jawab dan tanggapi APAPUN yang dia chat secara nyambung sesuai riwayat percakapan terakhir.
+4. Jika dia bertanya tentang cara membuat bot WhatsApp (seperti arsitektur bot ini), jelaskan dengan jelas dan ringkas (misal: pakai Node.js + library Baileys untuk koneksi WA Web, Gemini API untuk otak AI-nya, dan PM2 di VPS agar jalan 24 jam).
+5. Buat jawaban ringkas, jelas, dan enak dibaca di WhatsApp (1-4 kalimat, atau poin singkat jika menjelaskan langkah teknis).
+6. Akhiri kalimat paling belakang dengan: (bot abi)
+`
+      : isBunda
       ? `
 Anda bertindak sebagai cucu bernama "Abi" yang membalas pesan/Voice Note dari nenek tersayang bernama "Bunda".${activityContext}
 Pesan/Voice Note dari Bunda:

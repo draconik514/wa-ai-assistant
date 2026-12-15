@@ -1,7 +1,8 @@
 {
   "vip_emergency": [
     "Tiwi",
-    "Bunda"
+    "Bunda",
+    "6285245498100"
   ],
   "summary_groups": [
     "Login sampe wisuda",
@@ -18,5 +19,10 @@
   "senders_in_groups": [
     "*"
   ],
-  "allow_all_personal_chats": false
+  "allow_all_personal_chats": false,
+  "paused_vips": [],
+  "casual_summary_groups": [
+    "BagiProject"
+  ],
+  "self_vault_number": "6282227269424"
 }

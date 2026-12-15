@@ -39,6 +39,47 @@ const vipBatches = new Map<string, VipBatchState>();
 let tiwiDebounce: TiwiDebounceState | null = null;
 let tiwiInformedKey: string | null = null;
 const tiwiChatHistory: { role: string; text: string }[] = [];
+let guestDebounce: TiwiDebounceState | null = null;
+const guestChatHistory: { role: string; text: string }[] = [];
+
+async function handleGuestDelayedReply() {
+  const state = guestDebounce;
+  guestDebounce = null;
+  if (!state) return;
+
+  if (targetStore.isVipPaused(state.senderName, state.combinedJid || state.senderJid)) {
+    console.log('⏸️ [VIP Paused] Balasan ke Guest dibatalkan karena mode /pause aktif.');
+    return;
+  }
+
+  const combinedText = state.texts.join('\n');
+  try {
+    const reply = await geminiService.generateVipAutoReply(state.senderName, combinedText, {
+      isGuest: true,
+      allowBusyOrActivityMention: false,
+      recentTurns: guestChatHistory.slice(-8),
+    });
+
+    if (reply) {
+      const sent = await whatsAppService.sendReply(state.senderJid, reply);
+      if (sent.ok) {
+        guestChatHistory.push({ role: state.senderName, text: combinedText });
+        guestChatHistory.push({ role: 'Abi (Bot)', text: reply });
+        while (guestChatHistory.length > 10) guestChatHistory.shift();
+
+        const batch = vipBatches.get(state.senderJid);
+        if (batch && !batch.autoReplySent) {
+          batch.autoReplySent = reply;
+        }
+        console.log(`   🤖 Balasan Guest Test terkirim ke ${state.senderName}: "${reply}"`);
+      } else {
+        console.error(`   ❌ Gagal mengirim balasan Guest (${state.senderJid}): ${sent.error}`);
+      }
+    }
+  } catch (err) {
+    console.error('[Guest AutoReply] Error:', err);
+  }
+}
 
 async function handleTiwiDelayedReply() {
   const state = tiwiDebounce;
@@ -322,15 +363,41 @@ async function main() {
         (matchedReason || '').toLowerCase().includes('bunda') ||
         pauseCheckJid.includes('81342589049');
 
+      const isGuestTest = pauseCheckJid.includes('6285245498100') || (matchedReason || '').includes('6285245498100');
+
       const displayVipName = isBunda
         ? 'Bunda'
-        : senderName.trim().length <= 2
-          ? 'Tiwi'
-          : senderName;
+        : isGuestTest
+          ? senderName.trim() || 'Tamu Tes'
+          : senderName.trim().length <= 2
+            ? 'Tiwi'
+            : senderName;
 
       const isRecentForAutoReply = Date.now() - timestamp.getTime() <= 20 * 60 * 1000;
 
-      if (!isBunda && isRecentForAutoReply) {
+      if (isGuestTest && isRecentForAutoReply) {
+        if (guestDebounce) {
+          clearTimeout(guestDebounce.timer);
+          guestDebounce.texts.push(messageText);
+          guestDebounce.senderName = displayVipName;
+          guestDebounce.senderJid = senderJid;
+          guestDebounce.combinedJid = pauseCheckJid;
+          guestDebounce.timer = setTimeout(() => {
+            handleGuestDelayedReply().catch((err) => console.error('[Guest Reply] Error:', err));
+          }, 3000);
+        } else {
+          const timer = setTimeout(() => {
+            handleGuestDelayedReply().catch((err) => console.error('[Guest Reply] Error:', err));
+          }, 3000);
+          guestDebounce = {
+            senderName: displayVipName,
+            senderJid,
+            combinedJid: pauseCheckJid,
+            texts: [messageText],
+            timer,
+          };
+        }
+      } else if (!isBunda && !isGuestTest && isRecentForAutoReply) {
         // KHUSUS TIWI: Tanpa jeda 5 menit! Micro-debounce 4 detik untuk gabung bubble beruntun, lalu balas penuh kasih sayang
         if (tiwiDebounce) {
           clearTimeout(tiwiDebounce.timer);
