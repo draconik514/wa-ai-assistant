@@ -18,7 +18,6 @@ import { scheduleStore } from '../storage/scheduleStore.js';
 import { financeStore } from '../storage/financeStore.js';
 import { materialStore } from '../storage/materialStore.js';
 import { vaultStore } from '../storage/vaultStore.js';
-import { wakeupStore } from '../storage/wakeupStore.js';
 import { geminiService } from './gemini.js';
 
 const execFileAsync = promisify(execFile);
@@ -49,8 +48,7 @@ export class DashboardService {
   public start(
     getWaStatus: () => WaDashboardStatus,
     onSummarizeNow: () => Promise<number>,
-    onResetWa?: () => Promise<void>,
-    onSendWa?: (target: string, text: string) => Promise<{ ok: boolean; error?: string }>
+    onResetWa?: () => Promise<void>
   ) {
     const port = config.dashboard.port;
 
@@ -444,41 +442,6 @@ export class DashboardService {
           return;
         }
 
-        // --- WAKEUP SUBUH SCHEDULER (ABAH) ---
-        if (method === 'POST' && url === '/api/wakeup') {
-          const body = await this.readJsonBody(req);
-          const sendTimes = typeof body.sendTimes === 'string'
-            ? body.sendTimes.split(',').map((s: string) => s.trim()).filter(Boolean)
-            : Array.isArray(body.sendTimes) ? body.sendTimes : undefined;
-          const updated = wakeupStore.updateConfig({
-            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
-            contactName: body.contactName,
-            phoneNumber: body.phoneNumber,
-            message: body.message,
-            sendTimes,
-          });
-          this.sendJson(res, 200, { ok: true, wakeup: updated });
-          return;
-        }
-
-        if (method === 'POST' && url === '/api/wakeup/awake') {
-          const body = await this.readJsonBody(req);
-          const updated = body.reset ? wakeupStore.resetAwakeToday() : wakeupStore.markAwakeToday();
-          this.sendJson(res, 200, { ok: true, wakeup: updated });
-          return;
-        }
-
-        if (method === 'POST' && url === '/api/wakeup/test') {
-          if (!onSendWa) {
-            this.sendJson(res, 400, { ok: false, error: 'Handler kirim WA belum tersedia.' });
-            return;
-          }
-          const cfg = wakeupStore.getConfig();
-          const resWa = await onSendWa(cfg.phoneNumber, cfg.message);
-          this.sendJson(res, resWa.ok ? 200 : 500, resWa);
-          return;
-        }
-
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       } catch (err) {
@@ -573,7 +536,6 @@ export class DashboardService {
       materialCourses: materialStore.getCourses(),
       vault: vaultStore.getAllDecrypted(),
       selfVaultNumber: targetStore.getSelfVaultNumber(),
-      wakeup: wakeupStore.getConfig(),
     };
   }
 
