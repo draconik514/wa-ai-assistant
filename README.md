@@ -139,4 +139,3 @@ npm start
 ## v2.0 Features (Multi-Page Console, PWA & Finance CSV Export)
 - **5-Page Web Dashboard:** Overview, Akademik & Jadwal, Keuangan & Struk (AI Vision + Export CSV `/api/finance/export.csv`), Materi Kuliah (Second Brain), dan Backup Sandi Terenkripsi AES-256-GCM.
 - **Installable PWA:** Dapat dipasang ke layar utama HP (*Add to Home Screen*) melalui `public/manifest.json`.
-- **Alarm Bangun Subuh 5x (05:00–06:00):** Pengiriman pesan WA otomatis dengan teks custom via Web Dashboard atau `/bangun_abah` & `/sudah_bangun` di Telegram.
