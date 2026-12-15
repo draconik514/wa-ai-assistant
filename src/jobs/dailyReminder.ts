@@ -3,7 +3,6 @@ import { config } from '../config/env.js';
 import { taskStore } from '../storage/taskStore.js';
 import { scheduleStore, DAY_NAMES_ID } from '../storage/scheduleStore.js';
 import { financeStore } from '../storage/financeStore.js';
-import { wakeupStore } from '../storage/wakeupStore.js';
 import { telegramService } from '../services/telegram.js';
 import { mailerService } from '../services/mailer.js';
 
@@ -229,43 +228,10 @@ export async function checkUpcomingH1Hour() {
   }
 }
 
-export async function checkWakeupAbahJob(
-  sendWaMessage?: (target: string, text: string) => Promise<{ ok: boolean; error?: string }>
-) {
-  if (!sendWaMessage) return;
-  const now = new Date();
-  const due = wakeupStore.getDueSlot(now);
-  if (!due) return;
-
-  const cfg = wakeupStore.getConfig();
-  const body =
-    due.index === 1
-      ? cfg.message
-      : `${cfg.message} (${due.index}/${due.total})`;
-
-  console.log(`⏰ [Wakeup Subuh] Mengirim pesan ke ${cfg.contactName} (${cfg.phoneNumber}) [${due.index}/${due.total}] jam ${due.slot}...`);
-  const res = await sendWaMessage(cfg.phoneNumber, body);
-  wakeupStore.recordSent(due.slot, res.ok, res.error || null, now);
-
-  if (res.ok) {
-    await telegramService.sendMessage(
-      `⏰ <b>ALARM SUBUH TERKIRIM KE ${cfg.contactName.toUpperCase()} (${due.index}/${due.total})</b>\n\n📱 <b>Tujuan:</b> <code>${cfg.phoneNumber}</code> (${due.slot})\n💬 <b>Pesan:</b> <i>"${body}"</i>\n\n✅ <i>Ketik <code>/sudah_bangun</code> jika kamu sudah bangun agar sisa pengiriman hari ini dihentikan.</i>`,
-      'HTML'
-    );
-  } else {
-    await telegramService.sendMessage(
-      `⚠️ <b>Gagal kirim Alarm Subuh (${due.index}/${due.total}) ke ${cfg.contactName}:</b> ${res.error || 'Error'}`,
-      'HTML'
-    );
-  }
-}
-
-export function initDailyReminderJob(
-  sendWaMessage?: (target: string, text: string) => Promise<{ ok: boolean; error?: string }>
-) {
+export function initDailyReminderJob() {
   const cronExpr = config.cron.dailyReminder;
   const tzOpt = { timezone: config.cron.timezone };
-  console.log(`[Scheduler] Daily: "${cronExpr}", Weekly: Sunday 20:00 (${config.cron.timezone}), H-1h: every 10m, Class H-30m: every 5m, Wakeup Subuh: 05:00-06:00 (5x)`);
+  console.log(`[Scheduler] Daily: "${cronExpr}", Weekly: Sunday 20:00 (${config.cron.timezone}), H-1h: every 10m, Class H-30m: every 5m`);
 
   cron.schedule(cronExpr, () => {
     runDailyReminder();
@@ -284,10 +250,5 @@ export function initDailyReminderJob(
   // Cek pengingat kuliah H-30 menit setiap 5 menit
   cron.schedule('*/5 * * * *', () => {
     checkUpcomingClassesH30().catch((err) => console.error('[Scheduler] H-30m class reminder error:', err));
-  }, tzOpt);
-
-  // Cek Alarm Bangun Subuh untuk Abah setiap 1 menit (mengirim 5x jam 05:00-06:00)
-  cron.schedule('* * * * *', () => {
-    checkWakeupAbahJob(sendWaMessage).catch((err) => console.error('[Scheduler] Wakeup Abah error:', err));
   }, tzOpt);
 }
