@@ -33,6 +33,11 @@ export class QuietQueue {
     }
   }
 
+  /** Jumlah notifikasi yang sedang ditahan selama Jam Tidur */
+  public pendingCount(): number {
+    return this.queue.length;
+  }
+
   public getAndClear(): QueuedNotification[] {
     const items = [...this.queue];
     this.queue = [];
