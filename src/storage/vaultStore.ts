@@ -160,8 +160,13 @@ export class VaultStore {
     return false;
   }
 
+  /** Mengembalikan jumlah entri terenkripsi yang tersimpan di vault */
   public count(): number {
     return this.records.length;
+  }
+
+  public hasEntry(id: string): boolean {
+    return this.records.some((r) => r.id === id);
   }
 }
 
