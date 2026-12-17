@@ -38,6 +38,10 @@ export class MailerService {
     }
   }
 
+  public isReady(): boolean {
+    return this.isConfigured && this.transporter !== null;
+  }
+
   public async sendDailyEmail(tasks: TaskItem[]): Promise<boolean> {
     if (!this.isConfigured || !this.transporter) {
       return false;
