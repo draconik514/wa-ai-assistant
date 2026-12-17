@@ -90,6 +90,10 @@ export class FinanceStore {
     );
   }
 
+  public count(): number {
+    return this.data.transactions.length;
+  }
+
   public addTransaction(tx: Omit<FinanceTransaction, 'id' | 'dateIso'> & { dateIso?: string }): FinanceTransaction {
     const item: FinanceTransaction = {
       ...tx,
