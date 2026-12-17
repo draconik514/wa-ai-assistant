@@ -4,6 +4,11 @@ import path from 'path';
 // Load .env file
 dotenv.config();
 
+function parseIntOrDefault(value: string | undefined, fallback: number): number {
+  const parsed = parseInt(value || '', 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export const config = {
   gemini: {
     apiKey: process.env.GEMINI_API_KEY || '',
@@ -36,7 +41,7 @@ export const config = {
   },
   email: {
     host: process.env.SMTP_HOST || 'smtp.gmail.com',
-    port: parseInt(process.env.SMTP_PORT || '587', 10),
+    port: parseIntOrDefault(process.env.SMTP_PORT, 587),
     user: process.env.SMTP_USER || '',
     pass: process.env.SMTP_PASS || '',
     recipient: process.env.EMAIL_RECIPIENT || process.env.SMTP_USER || '',
