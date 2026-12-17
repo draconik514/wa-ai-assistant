@@ -24,7 +24,13 @@ export class SummaryBuffer {
   }
 
   public getRecentHistory(): RecentHistoryItem[] {
-    return this.recentHistory;
+    return [...this.recentHistory];
+  }
+
+  public totalPendingCount(): number {
+    let total = 0;
+    for (const msgs of this.buffers.values()) total += msgs.length;
+    return total;
   }
 
   public addMessage(groupName: string, sender: string, text: string, timestamp: Date): number {
