@@ -41,6 +41,9 @@ function emptyProvider(): ProviderUsage {
   };
 }
 
+/**
+ * Menyimpan statistik penggunaan harian & total token/request untuk Gemini dan Groq.
+ */
 export class AiUsageStore {
   private data: AiUsageData;
 
