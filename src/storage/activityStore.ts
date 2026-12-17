@@ -53,6 +53,10 @@ export class ActivityStore {
     return this.current;
   }
 
+  public isActive(): boolean {
+    return this.getActive() !== null;
+  }
+
   public clear() {
     this.current = null;
     this.save();
