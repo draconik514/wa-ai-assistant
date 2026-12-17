@@ -30,7 +30,8 @@ export class LinkStore {
       }
       if (fs.existsSync(LINKS_FILE)) {
         const raw = fs.readFileSync(LINKS_FILE, 'utf-8');
-        this.links = JSON.parse(raw);
+        const parsed = JSON.parse(raw);
+        this.links = Array.isArray(parsed) ? parsed : [];
       } else {
         this.save();
       }
