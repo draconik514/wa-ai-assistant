@@ -36,6 +36,10 @@ export class GoogleCalendarService {
     }
   }
 
+  public isReady(): boolean {
+    return this.isConfigured && this.calendar !== null;
+  }
+
   public async createDeadlineEvent(
     task: TaskItem
   ): Promise<{ eventId: string; htmlLink: string } | null> {
