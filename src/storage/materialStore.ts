@@ -87,6 +87,10 @@ export class MaterialStore {
     );
   }
 
+  public count(): number {
+    return this.items.length;
+  }
+
   public getById(id: string): MaterialItem | null {
     return this.items.find((i) => i.id === id) || null;
   }
