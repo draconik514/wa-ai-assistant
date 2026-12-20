@@ -164,15 +164,22 @@ function renderTelemetry(s) {
 function showToast(message, type = 'info') {
   const container = document.getElementById('toastContainer');
   if (!container) return;
+  const iconMap = {
+    success: '✅',
+    error: '⚠️',
+    info: 'ℹ️',
+  };
   const el = document.createElement('div');
   el.className = `toast is-${type}`;
-  el.innerHTML = `<span>${esc(message)}</span>`;
-  container.appendChild(el);
-  setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transition = 'opacity 0.2s ease';
+  el.setAttribute('role', 'status');
+  const dismiss = () => {
+    el.classList.add('is-leaving');
     setTimeout(() => el.remove(), 200);
-  }, 3200);
+  };
+  el.innerHTML = `<span class="toast-ico" aria-hidden="true">${iconMap[type] || 'ℹ️'}</span><span class="toast-msg">${esc(message)}</span><button type="button" class="toast-close" aria-label="Tutup notifikasi">×</button>`;
+  el.querySelector('.toast-close')?.addEventListener('click', dismiss);
+  container.appendChild(el);
+  setTimeout(dismiss, type === 'error' ? 4500 : 3200);
 }
 
 async function setActivity() {
