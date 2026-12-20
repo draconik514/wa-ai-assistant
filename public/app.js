@@ -1384,7 +1384,8 @@ function renderVault() {
   if (!box) return;
 
   if (filtered.length === 0) {
-    box.innerHTML = '<div class="empty-state">Backup sandi masih kosong. Kirim teks sandi atau screenshot login ke chat WA nomor kamu sendiri (082227269424) atau tambah manual di atas.</div>';
+    const selfNum = appState?.selfVaultNumber || 'nomor WA kamu sendiri';
+    box.innerHTML = `<div class="empty-state">${q ? 'Tidak ada entri sandi cocok dengan pencarian.' : `Backup sandi masih kosong. Kirim teks sandi atau screenshot login ke chat WA ${esc(selfNum)} atau tambah manual di atas.`}</div>`;
     return;
   }
 
@@ -1394,22 +1395,22 @@ function renderVault() {
       const masked = isShown ? esc(v.secret) : '••••••••••••';
       return `<div class="list-item">
         <div class="item-top">
-          <div>
+          <div class="item-title-row">
             <span class="badge badge-MEDIUM">${esc(v.category)}</span>
-            <strong style="margin-left:6px;">${esc(v.service)}</strong>
-            <span class="muted" style="margin-left:6px; font-size:12px;">(${esc(v.username || '-')})</span>
+            <strong>${esc(v.service)}</strong>
+            <span class="muted" style="font-size:12px;">(${esc(v.username || '-')})</span>
           </div>
-          <div style="display:flex; gap:6px;">
+          <div class="item-actions">
             <button type="button" class="btn-ghost btn-sm" onclick="toggleVaultReveal('${esc(v.id)}')">${isShown ? '🙈 Sembunyikan' : '👁️ Lihat'}</button>
             <button type="button" class="btn-indigo btn-sm" data-sec="${esc(v.secret)}" onclick="copyVaultSecret(this.dataset.sec)">Salin</button>
             <button type="button" class="btn-red btn-sm" onclick="delVaultEntry('${esc(v.id)}')">Hapus</button>
           </div>
         </div>
-        <div style="margin-top:6px; display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-          <span class="vault-secret-box">${masked}</span>
-          <span class="muted" style="font-size:11.5px;">Sumber: ${esc(v.source)} • Update: ${new Date(v.updatedAt).toLocaleDateString('id-ID')}</span>
+        <div class="item-meta">
+          <button type="button" class="vault-secret-box" data-sec="${esc(v.secret)}" onclick="copyVaultSecret(this.dataset.sec)" title="Klik untuk menyalin sandi">${masked}</button>
+          <span>Sumber: ${esc(v.source)} • Update: ${new Date(v.updatedAt).toLocaleDateString('id-ID')}</span>
         </div>
-        ${v.notes ? `<div class="muted" style="font-size:12px; margin-top:4px;">📝 ${esc(v.notes)}</div>` : ''}
+        ${v.notes ? `<div class="muted" style="font-size:12px;">📝 ${esc(v.notes)}</div>` : ''}
       </div>`;
     })
     .join('');
