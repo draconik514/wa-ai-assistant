@@ -352,9 +352,19 @@
                 <span class="badge badge-MEDIUM">Bisa juga kirim foto langsung di Telegram</span>
               </div>
               <form onsubmit="event.preventDefault(); analyzeReceiptWeb();" class="receipt-form">
-                <input type="file" id="receiptFileInput" accept="image/*" required />
-                <input id="receiptCaptionInput" placeholder="Catatan tambahan (opsional, misal: makan bareng teman)" />
-                <button type="submit" class="btn-indigo btn-sm" id="analyzeReceiptBtn">🔍 Analisis &amp; Catat Otomatis</button>
+                <label class="receipt-dropzone" id="receiptDropzone" for="receiptFileInput">
+                  <input type="file" id="receiptFileInput" accept="image/*" required onchange="previewReceiptFile(this.files?.[0])" />
+                  <div class="receipt-drop-text" id="receiptDropText">
+                    <strong>Klik atau seret foto struk / QRIS ke sini</strong>
+                    <span class="muted">Format JPG, PNG, WebP • otomatis dibaca AI Vision</span>
+                  </div>
+                  <img id="receiptPreviewImg" class="receipt-preview-img hidden" alt="Pratinjau foto struk" />
+                </label>
+                <div class="receipt-actions-row">
+                  <input id="receiptCaptionInput" placeholder="Catatan tambahan (opsional, misal: makan bareng teman)" />
+                  <button type="button" class="btn-ghost btn-sm hidden" id="receiptClearBtn" onclick="clearReceiptPreview()">Ganti Foto</button>
+                  <button type="submit" class="btn-indigo btn-sm" id="analyzeReceiptBtn">🔍 Analisis &amp; Catat</button>
+                </div>
               </form>
               <div id="receiptStatusBox" class="muted" style="font-size: 12.5px; margin-top: 8px;"></div>
             </section>
@@ -395,6 +405,10 @@
             <section class="panel">
               <div class="panel-head">
                 <h2 class="panel-title">📈 Grafik Pengeluaran &amp; Pemasukan Tahunan</h2>
+                <div class="chart-legend" aria-label="Legenda Grafik">
+                  <span><i class="legend-dot is-in"></i>Pemasukan</span>
+                  <span><i class="legend-dot is-out"></i>Pengeluaran</span>
+                </div>
               </div>
               <div id="finMonthlyChart" class="fin-chart"></div>
               <h3 style="font-size: 13px; margin: 16px 0 8px;">Kategori Pengeluaran Bulan Ini</h3>

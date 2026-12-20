@@ -1136,6 +1136,63 @@ async function addFinanceTx() {
   await loadState();
 }
 
+function previewReceiptFile(file) {
+  const img = document.getElementById('receiptPreviewImg');
+  const txt = document.getElementById('receiptDropText');
+  const clearBtn = document.getElementById('receiptClearBtn');
+  if (!file || !img || !txt) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    img.src = String(reader.result);
+    img.classList.remove('hidden');
+    txt.classList.add('hidden');
+    clearBtn?.classList.remove('hidden');
+  };
+  reader.readAsDataURL(file);
+}
+
+function clearReceiptPreview() {
+  const fileInp = document.getElementById('receiptFileInput');
+  const img = document.getElementById('receiptPreviewImg');
+  const txt = document.getElementById('receiptDropText');
+  const clearBtn = document.getElementById('receiptClearBtn');
+  if (fileInp) fileInp.value = '';
+  if (img) {
+    img.src = '';
+    img.classList.add('hidden');
+  }
+  txt?.classList.remove('hidden');
+  clearBtn?.classList.add('hidden');
+}
+
+function initReceiptDropzone() {
+  const zone = document.getElementById('receiptDropzone');
+  const fileInp = document.getElementById('receiptFileInput');
+  if (!zone || !fileInp || zone.dataset.bound) return;
+  zone.dataset.bound = '1';
+  ['dragenter', 'dragover'].forEach((evt) => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      zone.classList.add('is-dragover');
+    });
+  });
+  ['dragleave', 'drop'].forEach((evt) => {
+    zone.addEventListener(evt, (e) => {
+      e.preventDefault();
+      zone.classList.remove('is-dragover');
+    });
+  });
+  zone.addEventListener('drop', (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      fileInp.files = dt.files;
+      previewReceiptFile(file);
+    }
+  });
+}
+
 async function analyzeReceiptWeb() {
   const fileInp = document.getElementById('receiptFileInput');
   const file = fileInp?.files?.[0];
@@ -1157,7 +1214,7 @@ async function analyzeReceiptWeb() {
       method: 'POST',
       body: JSON.stringify({ imageBase64: base64, mimeType: file.type || 'image/jpeg', caption }),
     });
-    fileInp.value = '';
+    clearReceiptPreview();
     document.getElementById('receiptCaptionInput').value = '';
     statusBox.textContent = `✅ Tercatat: ${res.transaction.title} (${fmtRp(res.transaction.amount)} - ${res.transaction.category})`;
     showToast('Struk/QRIS berhasil dianalisis & dicatat!', 'success');
@@ -1392,5 +1449,6 @@ async function saveSelfVaultNumber() {
 }
 
 switchPage(activePage);
+initReceiptDropzone();
 loadState();
 adjustPollInterval(true);
