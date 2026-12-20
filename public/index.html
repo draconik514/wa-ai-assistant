@@ -566,6 +566,21 @@
     </div>
   </div>
 
+  <!-- Custom Confirm Modal -->
+  <div id="confirmModal" class="modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="confirmModalTitle" onclick="if(event.target===this)resolveConfirmModal(false)">
+    <div class="modal-card confirm-card">
+      <div class="modal-head">
+        <h3 id="confirmModalTitle" style="margin: 0; font-size: 15.5px;">Konfirmasi Tindakan</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="resolveConfirmModal(false)" aria-label="Tutup">✕</button>
+      </div>
+      <p id="confirmModalMessage" class="muted" style="margin: 0 0 18px; font-size: 13.5px; line-height: 1.55;"></p>
+      <div style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn-ghost" id="confirmCancelBtn" onclick="resolveConfirmModal(false)">Batal</button>
+        <button type="button" class="btn-red" id="confirmOkBtn" onclick="resolveConfirmModal(true)">Ya, Lanjutkan</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
 

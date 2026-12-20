@@ -257,10 +257,41 @@ async function resetWaSession() {
   }
 }
 
-async function confirmResetWa() {
-  if (!confirm('Reset sesi WhatsApp sekarang dan minta QR Code baru untuk scan ulang?')) {
-    return;
+let confirmResolver = null;
+
+function askConfirm({ title = 'Konfirmasi Tindakan', message = 'Apakah kamu yakin?', okText = 'Ya, Lanjutkan', danger = true } = {}) {
+  const modal = document.getElementById('confirmModal');
+  if (!modal) return Promise.resolve(confirm(message));
+  document.getElementById('confirmModalTitle').textContent = title;
+  document.getElementById('confirmModalMessage').textContent = message;
+  const okBtn = document.getElementById('confirmOkBtn');
+  okBtn.textContent = okText;
+  okBtn.className = danger ? 'btn-red' : 'btn-primary';
+  modal.classList.remove('hidden');
+  setTimeout(() => document.getElementById('confirmCancelBtn')?.focus(), 20);
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+  });
+}
+
+function resolveConfirmModal(result) {
+  const modal = document.getElementById('confirmModal');
+  if (modal) modal.classList.add('hidden');
+  if (confirmResolver) {
+    const fn = confirmResolver;
+    confirmResolver = null;
+    fn(Boolean(result));
   }
+}
+
+async function confirmResetWa() {
+  const ok = await askConfirm({
+    title: 'Reset Sesi WhatsApp?',
+    message: 'Sesi WhatsApp saat ini akan dihapus dan bot akan membuat QR Code baru untuk discan ulang.',
+    okText: 'Reset WA',
+    danger: true,
+  });
+  if (!ok) return;
   await resetWaSession();
 }
 
@@ -761,7 +792,13 @@ async function delTask(id) {
 }
 
 async function delAllTasks() {
-  if (!confirm('Yakin ingin menghapus SEMUA tugas & deadline?')) return;
+  const ok = await askConfirm({
+    title: 'Hapus Semua Tugas?',
+    message: 'Seluruh daftar tugas & deadline yang tersimpan akan dihapus permanen.',
+    okText: 'Hapus Semua',
+    danger: true,
+  });
+  if (!ok) return;
   const res = await api('/api/tasks', { method: 'DELETE' });
   if (res.deleted > 0) {
     showToast(`Semua tugas berhasil dihapus (${res.deleted} tugas).`, 'success');
@@ -808,6 +845,11 @@ document.addEventListener('keydown', (e) => {
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select';
 
   if (e.key === 'Escape') {
+    const confirmModal = document.getElementById('confirmModal');
+    if (confirmModal && !confirmModal.classList.contains('hidden')) {
+      resolveConfirmModal(false);
+      return;
+    }
     const modal = document.getElementById('taskModal');
     if (modal && !modal.classList.contains('hidden')) {
       closeTaskModal();
@@ -1136,7 +1178,13 @@ async function delFinanceTx(id) {
 }
 
 async function clearAllFinance() {
-  if (!confirm('Hapus seluruh riwayat transaksi keuangan?')) return;
+  const ok = await askConfirm({
+    title: 'Hapus Riwayat Keuangan?',
+    message: 'Seluruh riwayat transaksi pengeluaran dan pemasukan akan dihapus permanen.',
+    okText: 'Hapus Semua',
+    danger: true,
+  });
+  if (!ok) return;
   const res = await api('/api/finance/transactions', { method: 'DELETE' });
   showToast(res.deleted > 0 ? `Semua riwayat transaksi dihapus (${res.deleted} item).` : 'Riwayat transaksi sudah kosong.', 'info');
   await loadState();
@@ -1316,7 +1364,13 @@ async function addVaultEntry() {
 }
 
 async function delVaultEntry(id) {
-  if (!confirm('Hapus data sandi ini dari Backup Vault?')) return;
+  const ok = await askConfirm({
+    title: 'Hapus Data Sandi?',
+    message: 'Entri sandi ini akan dihapus permanen dari Backup Vault terenkripsi.',
+    okText: 'Hapus',
+    danger: true,
+  });
+  if (!ok) return;
   await api('/api/vault/' + id, { method: 'DELETE' });
   showToast('Data sandi dihapus.', 'info');
   await loadState();

@@ -954,6 +954,14 @@ button:disabled {
   border-radius: var(--radius-lg);
   padding: 22px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+  animation: modal-pop 0.16s ease-out;
+}
+.confirm-card {
+  max-width: 410px;
+}
+@keyframes modal-pop {
+  from { opacity: 0; transform: scale(0.96) translateY(6px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
 }
 
 .modal-head {
