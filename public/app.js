@@ -616,6 +616,10 @@ function renderTasks() {
           ? `<a href="${esc(t.locationOrLink)}" target="_blank" rel="noopener noreferrer" class="badge badge-DRIVE" style="text-decoration:none">Buka Lampiran</a>`
           : `<span class="badge badge-LAINNYA">${esc(t.locationOrLink)}</span>`
         : '';
+      const actionHtml =
+        t.actionRequired && t.actionRequired.trim() && t.actionRequired.trim() !== (t.summary || '').trim()
+          ? `<div class="task-action-hint">🎯 ${esc(t.actionRequired)}</div>`
+          : '';
       return `<article class="task-item urgency-${esc(t.urgency)} ${isDone ? 'is-done' : ''}">
         <div class="task-top">
           <div class="task-title-wrap">
@@ -635,6 +639,7 @@ function renderTasks() {
           ${locHtml}
         </div>
         <div class="task-summary">${esc(t.summary)}</div>
+        ${actionHtml}
       </article>`;
     })
     .join('');
@@ -947,23 +952,39 @@ function renderSchedule() {
     if (list.length === 0) {
       box.innerHTML = '<div class="empty-state">Belum ada jadwal kuliah. Tambahkan jadwal mingguan di atas agar dapat pengingat H-30 menit.</div>';
     } else {
-      const todayStr = new Date().toISOString().slice(0, 10);
-      box.innerHTML = list
+      const now = new Date();
+      const todayDow = now.getDay();
+      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const ordered = [...list].sort((a, b) => {
+        const aToday = a.dayOfWeek === todayDow ? 0 : 1;
+        const bToday = b.dayOfWeek === todayDow ? 0 : 1;
+        if (aToday !== bToday) return aToday - bToday;
+        const da = (a.dayOfWeek - todayDow + 7) % 7;
+        const db = (b.dayOfWeek - todayDow + 7) % 7;
+        if (da !== db) return da - db;
+        return String(a.startTime || '').localeCompare(String(b.startTime || ''));
+      });
+      box.innerHTML = ordered
         .map((s) => {
+          const isToday = s.dayOfWeek === todayDow;
+          const todayBadge = isToday ? '<span class="badge badge-LOW">Hari Ini</span>' : '';
           const ov =
             s.overrideDate === todayStr && s.overrideStatus && s.overrideStatus !== 'NORMAL'
               ? `<span class="badge badge-HIGH">${esc(s.overrideStatus)}: ${esc(s.overrideNote || '')}</span>`
               : '';
-          return `<div class="list-item">
+          return `<div class="list-item ${isToday ? 'is-today-class' : ''}">
             <div class="item-top">
-              <div>
+              <div class="item-title-row">
+                ${todayBadge}
                 <span class="badge badge-MEDIUM">${DAY_NAMES[s.dayOfWeek] || '-'} ${esc(s.startTime)}-${esc(s.endTime)}</span>
                 ${ov}
-                <strong style="margin-left:6px;">${esc(s.course)}</strong>
+                <strong>${esc(s.course)}</strong>
               </div>
-              <button type="button" class="btn-red btn-sm" onclick="delSchedule('${esc(s.id)}')">Hapus</button>
+              <div class="item-actions">
+                <button type="button" class="btn-red btn-sm" onclick="delSchedule('${esc(s.id)}')">Hapus</button>
+              </div>
             </div>
-            <div class="muted" style="font-size:12px; margin-top:4px;">📍 ${esc(s.room || '-')} • 👨‍🏫 ${esc(s.lecturer || '-')}</div>
+            <div class="item-meta">📍 ${esc(s.room || '-')} • 👨‍🏫 ${esc(s.lecturer || '-')}</div>
           </div>`;
         })
         .join('');
