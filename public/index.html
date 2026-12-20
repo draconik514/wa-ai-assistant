@@ -79,11 +79,26 @@
     <!-- Multi-Page Navigation -->
     <nav class="page-nav" id="mainNavBar" aria-label="Navigasi Halaman">
       <div class="page-nav-inner">
-        <button type="button" class="page-nav-btn is-active" data-page="overview" onclick="switchPage('overview')">📊 Overview</button>
-        <button type="button" class="page-nav-btn" data-page="academic" onclick="switchPage('academic')">🎓 Akademik &amp; Jadwal</button>
-        <button type="button" class="page-nav-btn" data-page="finance" onclick="switchPage('finance')">💸 Keuangan &amp; Struk</button>
-        <button type="button" class="page-nav-btn" data-page="materials" onclick="switchPage('materials')">📚 Materi Kuliah</button>
-        <button type="button" class="page-nav-btn" data-page="vault" onclick="switchPage('vault')">🔐 Backup Sandi</button>
+        <button type="button" class="page-nav-btn is-active" data-page="overview" onclick="switchPage('overview')" title="Overview (1)">
+          <span class="nav-ico">📊</span><span class="nav-label">Overview</span>
+          <span class="nav-badge hidden" id="navBadgeOverview">0</span>
+        </button>
+        <button type="button" class="page-nav-btn" data-page="academic" onclick="switchPage('academic')" title="Akademik &amp; Jadwal (2)">
+          <span class="nav-ico">🎓</span><span class="nav-label">Akademik</span>
+          <span class="nav-badge hidden" id="navBadgeAcademic">0</span>
+        </button>
+        <button type="button" class="page-nav-btn" data-page="finance" onclick="switchPage('finance')" title="Keuangan &amp; Struk (3)">
+          <span class="nav-ico">💸</span><span class="nav-label">Keuangan</span>
+          <span class="nav-badge hidden" id="navBadgeFinance">0</span>
+        </button>
+        <button type="button" class="page-nav-btn" data-page="materials" onclick="switchPage('materials')" title="Materi Kuliah (4)">
+          <span class="nav-ico">📚</span><span class="nav-label">Materi</span>
+          <span class="nav-badge hidden" id="navBadgeMaterials">0</span>
+        </button>
+        <button type="button" class="page-nav-btn" data-page="vault" onclick="switchPage('vault')" title="Backup Sandi (5)">
+          <span class="nav-ico">🔐</span><span class="nav-label">Vault</span>
+          <span class="nav-badge hidden" id="navBadgeVault">0</span>
+        </button>
       </div>
     </nav>
     </div>

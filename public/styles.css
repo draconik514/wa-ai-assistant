@@ -1236,6 +1236,20 @@ body {
   border-color: rgba(99, 102, 241, 0.6);
   box-shadow: 0 4px 18px rgba(99, 102, 241, 0.2);
 }
+.nav-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #e2e8f0;
+  line-height: 1.4;
+}
+.page-nav-btn.is-active .nav-badge {
+  background: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
+}
 .mini-grid-form {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

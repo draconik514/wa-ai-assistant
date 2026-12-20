@@ -282,6 +282,7 @@ async function loadState() {
     renderFinance();
     renderMaterials();
     renderVault();
+    updateNavBadges(s);
     adjustPollInterval(s.waConnected);
   } catch {
     // handled by 401 redirect or transient error
@@ -818,9 +819,19 @@ document.addEventListener('keydown', (e) => {
 
   if (e.key === '/' && !document.getElementById('appView').classList.contains('hidden')) {
     e.preventDefault();
-    document.getElementById('linkSearch')?.focus();
+    const searchMap = {
+      overview: 'linkSearch',
+      materials: 'materialSearch',
+      vault: 'vaultSearch',
+    };
+    const targetId = searchMap[activePage] || 'feedSearch';
+    document.getElementById(targetId)?.focus();
   } else if ((e.key === 'r' || e.key === 'R') && !document.getElementById('appView').classList.contains('hidden')) {
     manualRefresh();
+  } else if (['1', '2', '3', '4', '5'].includes(e.key) && !document.getElementById('appView').classList.contains('hidden')) {
+    const pages = ['overview', 'academic', 'finance', 'materials', 'vault'];
+    const target = pages[Number(e.key) - 1];
+    if (target) switchPage(target);
   }
 });
 
@@ -840,6 +851,22 @@ let activeMaterialCourse = 'ALL';
 const revealedVaultIds = new Set();
 const DAY_NAMES = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
+function updateNavBadges(s) {
+  if (!s) return;
+  const setBadge = (id, count) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = String(count);
+    el.classList.toggle('hidden', !count || count <= 0);
+  };
+  const pendingTasks = (s.tasks || []).filter((t) => t.status !== 'DONE').length;
+  setBadge('navBadgeOverview', pendingTasks);
+  setBadge('navBadgeAcademic', (s.schedule || []).length);
+  setBadge('navBadgeFinance', (s.finance?.transactions || []).length);
+  setBadge('navBadgeMaterials', (s.materials || []).length);
+  setBadge('navBadgeVault', (s.vault || []).length);
+}
+
 function switchPage(page) {
   activePage = page;
   localStorage.setItem('wa_dash_page', page);
@@ -847,8 +874,14 @@ function switchPage(page) {
     el.classList.toggle('hidden', el.dataset.page !== page);
   });
   document.querySelectorAll('.page-nav-btn').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.page === page);
+    const isActive = btn.dataset.page === page;
+    btn.classList.toggle('is-active', isActive);
+    if (isActive) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
+  if (window.innerWidth <= 640) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 }
 
 function fmtRp(n) {
