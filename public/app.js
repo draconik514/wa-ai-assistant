@@ -30,6 +30,7 @@ function esc(value) {
 function showLogin() {
   document.getElementById('loginView').classList.remove('hidden');
   document.getElementById('appView').classList.add('hidden');
+  setTimeout(() => document.getElementById('pwInput')?.focus(), 50);
 }
 
 function showApp() {
@@ -203,8 +204,20 @@ async function clearActivity() {
 }
 
 async function manualRefresh() {
-  await loadState();
-  showToast('Data dashboard disegarkan.', 'info');
+  const btn = document.getElementById('refreshBtn');
+  if (btn) {
+    btn.classList.add('is-loading');
+    btn.textContent = 'Memuat...';
+  }
+  try {
+    await loadState();
+    showToast('Data dashboard disegarkan.', 'info');
+  } finally {
+    if (btn) {
+      btn.classList.remove('is-loading');
+      btn.textContent = 'Segarkan';
+    }
+  }
 }
 
 function renderWaPairing(s) {
@@ -843,13 +856,28 @@ async function toggleVip() {
 }
 
 async function summarizeNow() {
-  const r = await api('/api/summarize', { method: 'POST' });
-  if (r.count > 0) {
-    showToast(`Berhasil merangkum ${r.count} grup ke Telegram.`, 'success');
-  } else {
-    showToast('Belum ada pesan baru dalam antrean rangkuman.', 'info');
+  const btn = document.getElementById('summarizeBtn');
+  if (btn) {
+    btn.classList.add('is-loading');
+    btn.disabled = true;
+    btn.textContent = 'Merangkum...';
   }
-  await loadState();
+  try {
+    const r = await api('/api/summarize', { method: 'POST' });
+    if (r.count > 0) {
+      showToast(`Berhasil merangkum ${r.count} grup ke Telegram.`, 'success');
+    } else {
+      showToast('Belum ada pesan baru dalam antrean rangkuman.', 'info');
+    }
+    await loadState();
+  } catch (err) {
+    showToast(err.message || 'Gagal merangkum grup.', 'error');
+  } finally {
+    if (btn) {
+      btn.classList.remove('is-loading');
+      btn.disabled = false;
+    }
+  }
 }
 
 document.addEventListener('keydown', (e) => {
