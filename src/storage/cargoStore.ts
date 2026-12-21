@@ -88,6 +88,7 @@ export interface CargoConfig {
   replyFormat: 'COPY_LIST' | 'NUMBERED' | 'COMMA' | 'SIMPLE';
   replyPrefix: string;
   neverTakeAllSlots: boolean;
+  autoDisableAfterSend: boolean;
   cooldownMinutes: number;
   antiSuspicionCooldownMinutes: number;
   aiMode: 'round_robin' | 'fallback';
@@ -221,7 +222,8 @@ function createDefaultData(): CargoData {
       replyFormat: 'COPY_LIST',
       replyPrefix: '',
       neverTakeAllSlots: false,
-      cooldownMinutes: 45,
+      autoDisableAfterSend: true,
+      cooldownMinutes: 60,
       antiSuspicionCooldownMinutes: 20,
       aiMode: 'round_robin',
       lastAnnounceLocked: null,
@@ -355,6 +357,9 @@ export class CargoStore {
     }
     if (typeof patch.neverTakeAllSlots === 'boolean') {
       c.neverTakeAllSlots = patch.neverTakeAllSlots;
+    }
+    if (typeof patch.autoDisableAfterSend === 'boolean') {
+      c.autoDisableAfterSend = patch.autoDisableAfterSend;
     }
     if (patch.cooldownMinutes !== undefined && Number.isFinite(Number(patch.cooldownMinutes))) {
       c.cooldownMinutes = Math.max(1, Math.min(720, Math.round(Number(patch.cooldownMinutes))));

@@ -1100,11 +1100,12 @@ function renderCargo() {
     setVal('cargoReplyPrefix', cfg.replyPrefix || '');
     setVal('cargoTypingMin', cfg.typingDelayMinSec ?? 3);
     setVal('cargoTypingMax', cfg.typingDelayMaxSec ?? 7);
-    setVal('cargoCooldown', cfg.cooldownMinutes ?? 45);
+    setVal('cargoCooldown', cfg.cooldownMinutes ?? 60);
     setChk('cargoAdminOnlyStrict', cfg.adminOnlyStrict !== false);
     setChk('cargoRespectLock', cfg.respectAnnounceLock !== false);
     setChk('cargoAntiSuspicion', cfg.antiSuspicionEnabled !== false);
     setChk('cargoNeverTakeAll', Boolean(cfg.neverTakeAllSlots));
+    setChk('cargoAutoDisableAfterSend', cfg.autoDisableAfterSend !== false);
     setVal('cargoAiMode', cfg.aiMode || 'round_robin');
     cargoConfigHydrated = true;
   }
@@ -1271,11 +1272,12 @@ async function saveCargoConfig() {
     replyPrefix: document.getElementById('cargoReplyPrefix').value,
     typingDelayMinSec: Number(document.getElementById('cargoTypingMin').value || 3),
     typingDelayMaxSec: Number(document.getElementById('cargoTypingMax').value || 7),
-    cooldownMinutes: Number(document.getElementById('cargoCooldown').value || 45),
+    cooldownMinutes: Number(document.getElementById('cargoCooldown').value || 60),
     adminOnlyStrict: document.getElementById('cargoAdminOnlyStrict').checked,
     respectAnnounceLock: document.getElementById('cargoRespectLock').checked,
     antiSuspicionEnabled: document.getElementById('cargoAntiSuspicion').checked,
     neverTakeAllSlots: document.getElementById('cargoNeverTakeAll').checked,
+    autoDisableAfterSend: document.getElementById('cargoAutoDisableAfterSend').checked,
   };
   try {
     const res = await api('/api/cargo/config', { method: 'POST', body: JSON.stringify(payload) });

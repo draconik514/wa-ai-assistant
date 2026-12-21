@@ -1157,8 +1157,9 @@ export class WhatsAppService {
       typingMinSec?: number;
       typingMaxSec?: number;
       respectAnnounceLock?: boolean;
+      resolveTextBeforeSend?: (currentText: string) => string | null;
     }
-  ): Promise<{ ok: boolean; locked?: boolean; error?: string; delayMs?: number }> {
+  ): Promise<{ ok: boolean; locked?: boolean; cancelled?: boolean; finalText?: string; error?: string; delayMs?: number }> {
     if (!this.sock || !this.connected) {
       return { ok: false, error: 'Bot WhatsApp belum terhubung.' };
     }
@@ -1207,9 +1208,26 @@ export class WhatsAppService {
         }
       }
 
+      // Sinkronisasi ulang teks tepat sebelum kirim jika ada anggota lain yg lebih cepat saat bot mengetik
+      let finalText = text;
+      if (opts?.resolveTextBeforeSend) {
+        const refreshed = opts.resolveTextBeforeSend(text);
+        if (!refreshed) {
+          await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
+          await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
+          return {
+            ok: false,
+            cancelled: true,
+            delayMs,
+            error: 'Dibatalkan otomatis karena list sudah penuh / kondisi berubah saat bot sedang mengetik.',
+          };
+        }
+        finalText = refreshed;
+      }
+
       const sentMsg = await this.sock.sendMessage(
         groupJid,
-        { text },
+        { text: finalText },
         opts?.quotedMsg ? { quoted: opts.quotedMsg } : undefined
       );
 
@@ -1222,7 +1240,7 @@ export class WhatsAppService {
       }
       await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
       await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
-      return { ok: true, delayMs };
+      return { ok: true, delayMs, finalText };
     } catch (err: any) {
       const msg = err?.message || 'Gagal mengirim pesan ke grup cargo';
       await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
