@@ -20,6 +20,7 @@ import path from 'path';
 import { Boom } from '@hapi/boom';
 import { config } from '../config/env.js';
 import { MatchMode, targetStore } from '../storage/targetStore.js';
+import { CargoKnownAdmin, cargoStore } from '../storage/cargoStore.js';
 import { geminiService } from './gemini.js';
 
 export interface IncomingAttachment {
@@ -36,6 +37,9 @@ export type OnMessageHandler = (data: {
   combinedJid: string;
   matchedReason?: string;
   groupName: string;
+  groupJid?: string;
+  msgId?: string;
+  rawMsg?: WAMessage;
   isGroup: boolean;
   isMentioned: boolean;
   mode: MatchMode;
@@ -768,6 +772,9 @@ export class WhatsAppService {
           combinedJid,
           matchedReason: filterCheck.matchedReason,
           groupName,
+          groupJid: isGroup ? remoteJid : undefined,
+          msgId: msg.key.id || undefined,
+          rawMsg: msg,
           isGroup,
           isMentioned: mentioned,
           mode: filterCheck.mode,
@@ -974,6 +981,253 @@ export class WhatsAppService {
       return name;
     } catch {
       return 'Grup WhatsApp';
+    }
+  }
+
+  /**
+   * Ambil metadata grup terbaru untuk cek status kunci (announce-only) & daftar admin
+   */
+  public async getGroupMetaFresh(groupJid: string): Promise<GroupMetadata | null> {
+    if (this.sock && this.connected) {
+      try {
+        const meta = await this.sock.groupMetadata(groupJid);
+        this.groupMetadataCache.set(groupJid, meta);
+        if (meta.subject) this.groupNameCache.set(groupJid, meta.subject);
+        return meta;
+      } catch (err) {
+        console.warn('[WhatsApp] Gagal fetch groupMetadata segar, pakai cache:', err);
+      }
+    }
+    return this.groupMetadataCache.get(groupJid) || null;
+  }
+
+  private extractAdminsFromMeta(meta: GroupMetadata): CargoKnownAdmin[] {
+    const admins: CargoKnownAdmin[] = [];
+    for (const p of meta.participants || []) {
+      if (p.admin !== 'admin' && p.admin !== 'superadmin') continue;
+      const pAny = p as any;
+      const pn: string | undefined =
+        pAny.phoneNumber || (p.id?.endsWith('@s.whatsapp.net') ? p.id : this.lidToPnMap.get(p.id));
+      const savedName =
+        this.savedContactNames.get(p.id) || (pn ? this.savedContactNames.get(pn) : undefined);
+      admins.push({
+        jid: p.id,
+        pn: pn || undefined,
+        name: savedName || undefined,
+        role: p.admin,
+      });
+    }
+    return admins;
+  }
+
+  /**
+   * Cek apakah grup sedang terkunci (hanya admin yang boleh kirim) & apakah pengirim adalah admin
+   */
+  public async inspectCargoGroupMessage(params: {
+    groupJid: string;
+    combinedJid: string;
+    senderName: string;
+  }): Promise<{
+    announceLocked: boolean;
+    isAdmin: boolean;
+    adminReason: string;
+    groupSubject: string;
+    admins: CargoKnownAdmin[];
+  }> {
+    const meta = await this.getGroupMetaFresh(params.groupJid);
+    const manualMatch = cargoStore.isManualAdminMatch(params.senderName, params.combinedJid);
+
+    if (!meta) {
+      return {
+        announceLocked: false,
+        isAdmin: manualMatch,
+        adminReason: manualMatch ? 'Admin manual (whitelist dashboard)' : 'Metadata grup belum tersedia',
+        groupSubject: this.groupNameCache.get(params.groupJid) || 'Grup Cargo',
+        admins: cargoStore.getConfig().knownAdmins || [],
+      };
+    }
+
+    const admins = this.extractAdminsFromMeta(meta);
+    const announceLocked = Boolean(meta.announce);
+
+    cargoStore.updateGroupMetaSnapshot({
+      groupJid: params.groupJid,
+      subject: meta.subject || 'Grup Cargo',
+      announceLocked,
+      admins,
+    });
+
+    const senderParts = params.combinedJid
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const matchedAdmin = admins.find((a) => {
+      const adminIds = [a.jid, a.pn].filter(Boolean) as string[];
+      return adminIds.some((aid) => {
+        const aidNum = aid.split('@')[0].split(':')[0];
+        return senderParts.some(
+          (sp) => sp === aid || (aidNum.length >= 6 && sp.includes(aidNum))
+        );
+      });
+    });
+
+    const isAdmin = Boolean(matchedAdmin) || manualMatch;
+    const adminReason = matchedAdmin
+      ? `Admin WA terverifikasi (${matchedAdmin.role})`
+      : manualMatch
+      ? 'Admin manual (whitelist dashboard)'
+      : 'Anggota biasa (bukan admin)';
+
+    return {
+      announceLocked,
+      isAdmin,
+      adminReason,
+      groupSubject: meta.subject || 'Grup Cargo',
+      admins,
+    };
+  }
+
+  /**
+   * Segarkan status kunci grup & daftar admin Cargo langsung dari WhatsApp (untuk tombol dashboard)
+   */
+  public async refreshCargoGroupStatus(): Promise<{
+    ok: boolean;
+    message: string;
+    groupSubject?: string;
+    announceLocked?: boolean;
+    admins?: CargoKnownAdmin[];
+  }> {
+    if (!this.sock || !this.connected) {
+      return { ok: false, message: 'WhatsApp bot belum terhubung.' };
+    }
+
+    try {
+      const groups = await this.sock.groupFetchAllParticipating();
+      const entries = Object.values(groups);
+      for (const g of entries) {
+        if (g.id) {
+          this.groupMetadataCache.set(g.id, g);
+          if (g.subject) this.groupNameCache.set(g.id, g.subject);
+        }
+      }
+
+      const found = entries.find((g) => cargoStore.isCargoGroup(g.subject || ''));
+      if (!found) {
+        return {
+          ok: false,
+          message: `Grup dengan kata kunci "${cargoStore.getConfig().groupKeywords.join(', ')}" belum ditemukan di akun WA ini.`,
+        };
+      }
+
+      const admins = this.extractAdminsFromMeta(found);
+      const announceLocked = Boolean(found.announce);
+      cargoStore.updateGroupMetaSnapshot({
+        groupJid: found.id,
+        subject: found.subject || 'Grup Cargo',
+        announceLocked,
+        admins,
+      });
+
+      return {
+        ok: true,
+        message: announceLocked
+          ? `Grup ditemukan! Status: TERKUNCI (Hanya Admin), ${admins.length} admin terdeteksi.`
+          : `Grup ditemukan! Status: TERBUKA (Semua anggota bisa kirim), ${admins.length} admin terdeteksi.`,
+        groupSubject: found.subject,
+        announceLocked,
+        admins,
+      };
+    } catch (err: any) {
+      return { ok: false, message: `Gagal membaca daftar grup: ${err?.message || String(err)}` };
+    }
+  }
+
+  /**
+   * Kirim balasan manusiawi ke grup Cargo:
+   * 1. Cek ulang announce lock (jika terkunci, BATALKAN agar tidak error/mencurigakan)
+   * 2. Tampilkan status "mengetik..." (composing) selama durasi acak realistis
+   * 3. Reply (quote) pesan asli admin
+   */
+  public async sendCargoGroupReply(
+    groupJid: string,
+    text: string,
+    opts?: {
+      quotedMsg?: WAMessage;
+      typingMinSec?: number;
+      typingMaxSec?: number;
+      respectAnnounceLock?: boolean;
+    }
+  ): Promise<{ ok: boolean; locked?: boolean; error?: string; delayMs?: number }> {
+    if (!this.sock || !this.connected) {
+      return { ok: false, error: 'Bot WhatsApp belum terhubung.' };
+    }
+
+    const respectLock = opts?.respectAnnounceLock !== false;
+    if (respectLock) {
+      const meta = await this.getGroupMetaFresh(groupJid);
+      if (meta) {
+        const admins = this.extractAdminsFromMeta(meta);
+        cargoStore.updateGroupMetaSnapshot({
+          groupJid,
+          subject: meta.subject || 'Grup Cargo',
+          announceLocked: Boolean(meta.announce),
+          admins,
+        });
+        if (meta.announce) {
+          return {
+            ok: false,
+            locked: true,
+            error: 'Grup sedang terkunci (Hanya Admin yang dapat mengirim pesan). Pengiriman dibatalkan otomatis.',
+          };
+        }
+      }
+    }
+
+    const minSec = Math.max(1, opts?.typingMinSec ?? 3);
+    const maxSec = Math.max(minSec, opts?.typingMaxSec ?? 7);
+    const delayMs = Math.round((minSec + Math.random() * (maxSec - minSec)) * 1000);
+
+    try {
+      await this.sock.sendPresenceUpdate('composing', groupJid).catch(() => {});
+      await new Promise((r) => setTimeout(r, delayMs));
+
+      // Cek kunci sekali lagi tepat sebelum kirim (jaga-jaga admin baru kunci pas kita ngetik!)
+      if (respectLock) {
+        const metaBeforeSend = await this.getGroupMetaFresh(groupJid);
+        if (metaBeforeSend?.announce) {
+          await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
+          await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
+          return {
+            ok: false,
+            locked: true,
+            delayMs,
+            error: 'Admin baru saja mengunci grup saat bot mengetik. Pengiriman dibatalkan.',
+          };
+        }
+      }
+
+      const sentMsg = await this.sock.sendMessage(
+        groupJid,
+        { text },
+        opts?.quotedMsg ? { quoted: opts.quotedMsg } : undefined
+      );
+
+      if (sentMsg?.key?.id && sentMsg.message) {
+        this.sentMessageProtoCache.set(sentMsg.key.id, sentMsg.message);
+        if (this.sentMessageProtoCache.size > 200) {
+          const oldest = this.sentMessageProtoCache.keys().next().value;
+          if (oldest) this.sentMessageProtoCache.delete(oldest);
+        }
+      }
+      await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
+      await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
+      return { ok: true, delayMs };
+    } catch (err: any) {
+      const msg = err?.message || 'Gagal mengirim pesan ke grup cargo';
+      await this.sock.sendPresenceUpdate('paused', groupJid).catch(() => {});
+      await this.sock.sendPresenceUpdate('unavailable').catch(() => {});
+      return { ok: false, error: msg, delayMs };
     }
   }
 
