@@ -291,7 +291,17 @@ export class CargoStore {
           return saved ? { ...slot, ...saved } : slot;
         }),
         roster: Array.isArray(raw.roster) ? raw.roster : def.roster,
-        shiftLogs: Array.isArray(raw.shiftLogs) ? raw.shiftLogs : [],
+        shiftLogs: Array.isArray(raw.shiftLogs)
+          ? raw.shiftLogs.map((s: any) => ({
+              ...s,
+              dateStr:
+                typeof s?.dateStr === 'string' && s.dateStr.trim()
+                  ? s.dateStr
+                  : typeof s?.timestamp === 'string' && s.timestamp.length >= 10
+                  ? s.timestamp.slice(0, 10)
+                  : getTodayMakassar(),
+            }))
+          : [],
         activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs : [],
         repliedMsgIds: Array.isArray(raw.repliedMsgIds) ? raw.repliedMsgIds : [],
       };
@@ -645,11 +655,13 @@ export class CargoStore {
   }
 
   public addShiftLog(input: Omit<CargoShiftLog, 'id' | 'dateStr' | 'timestamp'> & { dateStr?: string }): CargoShiftLog {
+    const nowIso = new Date().toISOString();
+    const { dateStr: inputDate, ...rest } = input;
     const log: CargoShiftLog = {
+      ...rest,
       id: 'cs_' + crypto.randomBytes(4).toString('hex'),
-      dateStr: input.dateStr || getTodayMakassar(),
-      timestamp: new Date().toISOString(),
-      ...input,
+      dateStr: typeof inputDate === 'string' && inputDate.trim() ? inputDate.trim() : getTodayMakassar(),
+      timestamp: nowIso,
     };
     this.data.shiftLogs.unshift(log);
     if (this.data.shiftLogs.length > 500) {
@@ -736,13 +748,19 @@ export class CargoStore {
       totalShifts += 1;
       const amt = Number(s.totalAmount) || 0;
       const ts = new Date(s.timestamp).getTime();
+      const dateStr =
+        typeof s.dateStr === 'string' && s.dateStr
+          ? s.dateStr
+          : typeof s.timestamp === 'string' && s.timestamp.length >= 10
+          ? s.timestamp.slice(0, 10)
+          : '';
 
-      if (s.dateStr === today) {
+      if (dateStr === today) {
         todayIncome += amt;
         todayShifts += 1;
       }
       if (ts >= weekAgoMs) weekIncome += amt;
-      if (s.dateStr.startsWith(monthPrefix)) monthIncome += amt;
+      if (dateStr.startsWith(monthPrefix)) monthIncome += amt;
 
       if (s.status === 'LUNAS') paidIncome += amt;
       else pendingIncome += amt;
