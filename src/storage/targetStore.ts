@@ -1,8 +1,10 @@
 import fs from 'fs';
 import path from 'path';
+import { cargoStore } from './cargoStore.js';
 
 export type MatchMode =
   | 'VIP_EMERGENCY'
+  | 'CARGO_GROUP'
   | 'SUMMARY_GROUP'
   | 'SUMMARY_ONLY_GROUP'
   | 'ALERT_ONLY_GROUP'
@@ -149,6 +151,15 @@ export class TargetStore {
 
     // 2. Jika pesan dari Grup WA
     if (isGroup) {
+      // 2a. Grup Bisnis Cargo (JNT CARGO FL GUDANG LAYANA, dsb) selalu diizinkan masuk handler cargo khusus
+      if (cargoStore.isCargoGroup(groupName)) {
+        return {
+          allowed: true,
+          mode: 'CARGO_GROUP',
+          matchedReason: `Grup Bisnis Cargo: "${groupName}"`,
+        };
+      }
+
       const summaryInfoMatch = this.matchesAny(this.config.summary_groups, groupName, senderJid);
       const summaryOnlyMatch = this.matchesAny(this.config.summary_only_groups, groupName, senderJid);
       const alertMatch = this.matchesAny(this.config.alert_only_groups, groupName, senderJid);
