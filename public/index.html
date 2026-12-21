@@ -99,6 +99,10 @@
           <span class="nav-ico">🔐</span><span class="nav-label">Vault</span>
           <span class="nav-badge hidden" id="navBadgeVault">0</span>
         </button>
+        <button type="button" class="page-nav-btn" data-page="cargo" onclick="switchPage('cargo')" title="Bisnis Cargo JNT (6)">
+          <span class="nav-ico">📦</span><span class="nav-label">Bisnis Cargo</span>
+          <span class="nav-badge hidden" id="navBadgeCargo">0</span>
+        </button>
       </div>
     </nav>
     </div>
@@ -494,8 +498,278 @@
         </section>
       </div><!-- /PAGE 5: VAULT -->
 
+      <!-- PAGE 6: BISNIS CARGO (JNT CARGO FL GUDANG LAYANA) -->
+      <div class="page-view hidden" data-page="cargo">
+        <!-- Hero Status & Master Switch -->
+        <section class="panel cargo-hero">
+          <div class="cargo-hero-info">
+            <div class="cargo-pill-row">
+              <span class="badge badge-MEDIUM" id="cargoEnabledBadge">Auto-List OFF</span>
+              <span class="badge badge-LOW" id="cargoLockBadge">Grup Belum Dicek</span>
+              <span class="badge badge-INFO" id="cargoAntiBadge">Anti-Curiga ON</span>
+              <span class="badge badge-HIGH" id="cargoActiveGroupBadge">Aktif: Kelompok A</span>
+            </div>
+            <h2 style="margin: 6px 0 4px; font-size: 18px;">Bisnis Cargo — JNT FL Gudang Layana</h2>
+            <p class="muted" style="margin: 0; font-size: 13px;">
+              Bot otomatis memantau list kosong dari <strong>admin grup</strong>, mengecek status kunci (<em>announce-only</em>), simulasi mengetik realistis, dan membalas pertanyaan curiga dengan gaya <strong>Bahasa Palu + Kaili tipis-tipis</strong>.
+            </p>
+          </div>
+          <div class="cargo-hero-actions">
+            <button type="button" class="btn-green btn-sm" id="cargoToggleBtn" onclick="toggleCargoEnabled()">Aktifkan Auto-List</button>
+            <button type="button" class="btn-indigo btn-sm" id="cargoCheckGroupBtn" onclick="checkCargoGroupStatus()">Cek Status Grup &amp; Admin</button>
+          </div>
+        </section>
+
+        <!-- Revenue KPI Strip -->
+        <section class="telemetry-grid" aria-label="Ringkasan Cuan Bisnis Cargo">
+          <article class="metric-card">
+            <div class="metric-head"><span>Cuan Hari Ini</span><span class="mono" id="cargoTodayShiftsChip">0/1 shift</span></div>
+            <div class="metric-val mono" id="cargoTodayIncome">Rp 0</div>
+            <div class="metric-sub" id="cargoTodayPotential">Potensi hari ini: Rp 0</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Cuan 7 Hari</span><span class="mono" id="cargoTotalShiftsChip">0 shift</span></div>
+            <div class="metric-val mono" id="cargoWeekIncome">Rp 0</div>
+            <div class="metric-sub">Estimasi 1 minggu terakhir</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Cuan Bulan Ini</span><span class="mono">30 hari</span></div>
+            <div class="metric-val mono" id="cargoMonthIncome">Rp 0</div>
+            <div class="metric-sub" id="cargoMonthPotential">Potensi/bln: Rp 0</div>
+          </article>
+          <article class="metric-card">
+            <div class="metric-head"><span>Status Tagihan</span><span class="mono">Rp/org</span></div>
+            <div class="metric-val mono" id="cargoPendingIncome">Rp 0</div>
+            <div class="metric-sub" id="cargoPaidIncome">Sudah Lunas: Rp 0</div>
+          </article>
+        </section>
+
+        <div class="cargo-grid">
+          <!-- LEFT COLUMN: Roster & Preview -->
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Roster Kelompok A &amp; B <span class="count-chip" id="cargoRosterCount">0</span></h2>
+              <span class="muted mono" style="font-size: 11.5px;" id="cargoTodayRosterLabel">Hari ini: -</span>
+            </div>
+            <form class="mini-grid-form" onsubmit="event.preventDefault(); addCargoMember();" style="margin-bottom: 12px;">
+              <input id="cargoMemberName" placeholder="Nama teman (misal: Ajid, Ruslan)" required />
+              <select id="cargoMemberGroup">
+                <option value="A">Kelompok A (Sen–Rab)</option>
+                <option value="B">Kelompok B (Kam–Min)</option>
+                <option value="CADANGAN">Cadangan</option>
+              </select>
+              <input id="cargoMemberNotes" placeholder="Catatan (opsional, misal: Adik)" />
+              <label class="cargo-check-inline">
+                <input type="checkbox" id="cargoMemberSelf" />
+                <span>Diri sendiri</span>
+              </label>
+              <button type="submit" class="btn-primary btn-sm">+ Tambah Nama</button>
+            </form>
+
+            <div class="cargo-preview-box">
+              <div class="cargo-preview-head">
+                <strong>Preview Balasan List Hari Ini</strong>
+                <span class="muted mono" id="cargoPreviewMeta">0 orang</span>
+              </div>
+              <pre id="cargoReplyPreview" class="cargo-preview-pre">Belum ada anggota aktif.</pre>
+            </div>
+
+            <div id="cargoRosterList" class="scroll-list" style="max-height: 360px; margin-top: 12px;"></div>
+          </section>
+
+          <!-- RIGHT COLUMN: Settings & Admin Filter -->
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Pengaturan Filter Admin &amp; Anti-Curiga</h2>
+              <span class="muted mono" style="font-size: 11px;">Tersimpan otomatis</span>
+            </div>
+            <form id="cargoConfigForm" onsubmit="event.preventDefault(); saveCargoConfig();" class="cargo-form-stack">
+              <div class="form-field">
+                <label for="cargoGroupKeywords">Kata Kunci Nama Grup Target (pisahkan koma)</label>
+                <input id="cargoGroupKeywords" placeholder="JNT CARGO FL GUDANG LAYANA" />
+              </div>
+              <div class="form-field">
+                <label for="cargoAdminNames">Whitelist Admin Manual (nama / nomor HP, pisahkan koma)</label>
+                <input id="cargoAdminNames" placeholder="Contoh: Admin Cargo, 6281234567890" />
+              </div>
+              <div id="cargoDetectedAdminsBox" class="cargo-admins-strip">
+                <span class="muted" style="font-size: 12px;">Admin WA terdeteksi otomatis: klik "Cek Status Grup &amp; Admin".</span>
+              </div>
+
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="cargoPricePerPerson">Tarif per Orang (Rp)</label>
+                  <input id="cargoPricePerPerson" type="number" min="0" step="1000" />
+                </div>
+                <div class="form-field">
+                  <label for="cargoMaxShifts">Maks Shift / Hari</label>
+                  <input id="cargoMaxShifts" type="number" min="1" max="5" />
+                </div>
+                <div class="form-field">
+                  <label for="cargoMaxNames">Maks Nama / List</label>
+                  <input id="cargoMaxNames" type="number" min="1" max="20" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="cargoRotationMode">Mode Rotasi Kelompok</label>
+                  <select id="cargoRotationMode">
+                    <option value="AUTO_WEEKLY">Auto Mingguan (3h A / 4h B)</option>
+                    <option value="ALTERNATE">Selang-Seling Ganjil/Genap</option>
+                    <option value="MANUAL">Manual (Pilih Sendiri)</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="cargoActiveGroupSelect">Kelompok Manual</label>
+                  <select id="cargoActiveGroupSelect">
+                    <option value="A">Kelompok A</option>
+                    <option value="B">Kelompok B</option>
+                    <option value="ALL">Semua Aktif</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="cargoReplyFormat">Format List Reply</label>
+                  <select id="cargoReplyFormat">
+                    <option value="COPY_LIST">Salin &amp; Isi List Admin (Otomatis Lanjut Nomor)</option>
+                    <option value="NUMBERED">Bernomor Baru (1. Nama)</option>
+                    <option value="SIMPLE">Baris Baru (Nama)</option>
+                    <option value="COMMA">Koma (Nama1, Nama2)</option>
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label for="cargoReplyPrefix">Kalimat Pembuka</label>
+                  <input id="cargoReplyPrefix" placeholder="Ijin masuk list" />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-field">
+                  <label for="cargoTypingMin">Ketik Min (detik)</label>
+                  <input id="cargoTypingMin" type="number" min="1" max="30" />
+                </div>
+                <div class="form-field">
+                  <label for="cargoTypingMax">Ketik Max (detik)</label>
+                  <input id="cargoTypingMax" type="number" min="1" max="45" />
+                </div>
+                <div class="form-field">
+                  <label for="cargoCooldown">Cooldown (menit)</label>
+                  <input id="cargoCooldown" type="number" min="1" max="720" />
+                </div>
+              </div>
+
+              <div class="cargo-toggle-grid">
+                <label class="cargo-switch-card">
+                  <input type="checkbox" id="cargoAdminOnlyStrict" />
+                  <span><strong>Strict Admin-Only</strong><br /><small class="muted">Hanya balas pesan dari admin grup</small></span>
+                </label>
+                <label class="cargo-switch-card">
+                  <input type="checkbox" id="cargoRespectLock" />
+                  <span><strong>Anti-Lock Grup</strong><br /><small class="muted">Jangan kirim jika grup hanya admin</small></span>
+                </label>
+                <label class="cargo-switch-card">
+                  <input type="checkbox" id="cargoAntiSuspicion" />
+                  <span><strong>Balas Palu-Kaili</strong><br /><small class="muted">Jawab santai jika ada yang curiga</small></span>
+                </label>
+                <label class="cargo-switch-card">
+                  <input type="checkbox" id="cargoNeverTakeAll" />
+                  <span><strong>Sisakan 1 Slot</strong><br /><small class="muted">Jangan borong semua jika list masih 0 terisi</small></span>
+                </label>
+              </div>
+
+              <div style="display:flex; justify-content:flex-end; margin-top: 6px;">
+                <button type="submit" class="btn-primary btn-sm">Simpan Pengaturan Cargo</button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <!-- Dedicated AI Models Pool (2x Gemini + 2x Grok) -->
+        <section class="panel" style="margin-top: 16px;">
+          <div class="panel-head">
+            <div>
+              <h2>Model AI Khusus Bisnis Cargo (2× Gemini + 2× Grok)</h2>
+              <div class="muted" style="font-size: 12px;">Kosongkan jika ingin fallback otomatis ke API key utama di <code>.env</code>. Isi masing-masing 2 akun agar tidak kena limit token.</div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <label for="cargoAiMode" class="muted" style="font-size: 12px;">Mode:</label>
+              <select id="cargoAiMode" onchange="saveCargoAiMode()" style="width:auto; margin:0; padding:6px 10px;">
+                <option value="round_robin">Round-Robin (Gantian)</option>
+                <option value="fallback">Fallback (Cadangan)</option>
+              </select>
+            </div>
+          </div>
+          <div id="cargoAiAccountsGrid" class="cargo-ai-grid"></div>
+        </section>
+
+        <!-- Simulator / Tester -->
+        <section class="panel" style="margin-top: 16px;">
+          <div class="panel-head">
+            <h2>Simulator Deteksi List &amp; Anti-Curiga (Aman, Tidak Kirim ke WA)</h2>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="filter-tab" onclick="fillCargoSimPreset('empty')">List Kosong</button>
+              <button type="button" class="filter-tab" onclick="fillCargoSimPreset('partial4')">Sisa 4 (1/5)</button>
+              <button type="button" class="filter-tab" onclick="fillCargoSimPreset('continue8')">Lanjut No (5/8)</button>
+              <button type="button" class="filter-tab" onclick="fillCargoSimPreset('full')">List Penuh</button>
+              <button type="button" class="filter-tab" onclick="fillCargoSimPreset('suspicion')">Curiga Bot</button>
+            </div>
+          </div>
+          <div class="cargo-sim-grid">
+            <div>
+              <textarea id="cargoSimInput" rows="5" placeholder="Tempel contoh pesan dari admin atau anggota grup di sini..."></textarea>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px; flex-wrap:wrap;">
+                <label class="cargo-check-inline">
+                  <input type="checkbox" id="cargoSimIsAdmin" checked />
+                  <span>Simulasikan sebagai pesan ADMIN</span>
+                </label>
+                <button type="button" class="btn-indigo btn-sm" id="cargoSimRunBtn" onclick="runCargoSimulator()">Jalankan Simulasi AI</button>
+              </div>
+            </div>
+            <div id="cargoSimResult" class="cargo-sim-result">
+              <span class="muted" style="font-size: 12.5px;">Hasil analisis AI dan preview balasan akan tampil di sini.</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Shift History & Billing + Real-time Log -->
+        <div class="cargo-grid" style="margin-top: 16px;">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Riwayat Shift &amp; Tagihan <span class="count-chip" id="cargoShiftCount">0</span></h2>
+            </div>
+            <form class="mini-grid-form" onsubmit="event.preventDefault(); addManualCargoShift();" style="margin-bottom: 12px;">
+              <input id="cargoManualShiftNames" placeholder="Nama (pisah koma, mis: Ajid, Ruslan)" required />
+              <select id="cargoManualShiftLabel">
+                <option value="Pagi">Shift Pagi</option>
+                <option value="Malam">Shift Malam</option>
+                <option value="Express">Express</option>
+                <option value="Menyusul">Jam Menyusul</option>
+              </select>
+              <select id="cargoManualShiftGroup">
+                <option value="A">Kelompok A</option>
+                <option value="B">Kelompok B</option>
+                <option value="CUSTOM">Custom</option>
+              </select>
+              <button type="submit" class="btn-green btn-sm">+ Catat Shift</button>
+            </form>
+            <div id="cargoShiftList" class="scroll-list" style="max-height: 360px;"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Log Aktivitas Grup Cargo <span class="count-chip" id="cargoLogCount">0</span></h2>
+              <button type="button" class="btn-ghost btn-sm" onclick="clearCargoLogs()">Bersihkan</button>
+            </div>
+            <div id="cargoActivityList" class="scroll-list" style="max-height: 410px;"></div>
+          </section>
+        </div>
+      </div><!-- /PAGE 6: BISNIS CARGO -->
+
       <footer class="shortcut-footer" aria-label="Pintasan Keyboard">
-        <span><kbd>1</kbd>–<kbd>5</kbd> Pindah halaman</span>
+        <span><kbd>1</kbd>–<kbd>6</kbd> Pindah halaman</span>
         <span><kbd>/</kbd> Cari</span>
         <span><kbd>R</kbd> Segarkan</span>
         <span><kbd>Esc</kbd> Tutup dialog</span>
