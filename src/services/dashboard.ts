@@ -18,6 +18,8 @@ import { scheduleStore } from '../storage/scheduleStore.js';
 import { financeStore } from '../storage/financeStore.js';
 import { materialStore } from '../storage/materialStore.js';
 import { vaultStore } from '../storage/vaultStore.js';
+import { cargoStore } from '../storage/cargoStore.js';
+import { cargoAiService } from './cargoAi.js';
 import { geminiService } from './gemini.js';
 
 const execFileAsync = promisify(execFile);
@@ -48,7 +50,8 @@ export class DashboardService {
   public start(
     getWaStatus: () => WaDashboardStatus,
     onSummarizeNow: () => Promise<number>,
-    onResetWa?: () => Promise<void>
+    onResetWa?: () => Promise<void>,
+    onCheckCargoGroup?: () => Promise<{ ok: boolean; message: string; groupSubject?: string; announceLocked?: boolean; admins?: any[] }>
   ) {
     const port = config.dashboard.port;
 
@@ -442,6 +445,191 @@ export class DashboardService {
           return;
         }
 
+        // --- BISNIS CARGO (JNT CARGO FL GUDANG LAYANA) ---
+        if (method === 'GET' && url === '/api/cargo/state') {
+          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/config') {
+          const body = await this.readJsonBody(req);
+          const updated = cargoStore.updateConfig(body || {});
+          this.sendJson(res, 200, { ok: true, config: updated, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/check-group') {
+          if (!onCheckCargoGroup) {
+            this.sendJson(res, 503, { ok: false, error: 'Handler cek grup belum aktif.' });
+            return;
+          }
+          const result = await onCheckCargoGroup();
+          this.sendJson(res, 200, { ...result, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/ai-account') {
+          const body = await this.readJsonBody(req);
+          if (!body?.id) {
+            this.sendJson(res, 400, { ok: false, error: 'ID akun AI wajib diisi.' });
+            return;
+          }
+          const updated = cargoStore.updateAiAccount(String(body.id), {
+            label: body.label,
+            apiKey: body.apiKey,
+            clearKey: Boolean(body.clearKey),
+            baseUrl: body.baseUrl,
+            model: body.model,
+            enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+          });
+          if (!updated) {
+            this.sendJson(res, 404, { ok: false, error: 'Akun AI tidak ditemukan.' });
+            return;
+          }
+          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/roster') {
+          const body = await this.readJsonBody(req);
+          const name = String(body?.name || '').trim();
+          if (!name) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama anggota wajib diisi.' });
+            return;
+          }
+          const member = cargoStore.addMember({
+            name,
+            group: body?.group || 'A',
+            isSelf: Boolean(body?.isSelf),
+            phone: body?.phone,
+            notes: body?.notes,
+            active: body?.active !== false,
+          });
+          this.sendJson(res, 201, { ok: true, member, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/cargo/roster/')) {
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const updated = cargoStore.updateMember(id, body || {});
+          this.sendJson(res, updated ? 200 : 404, {
+            ok: Boolean(updated),
+            member: updated,
+            cargo: cargoStore.getDashboardState(),
+          });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/cargo/roster/')) {
+          const id = url.split('/')[4];
+          const ok = cargoStore.deleteMember(id);
+          this.sendJson(res, ok ? 200 : 404, { ok, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/shifts') {
+          const body = await this.readJsonBody(req);
+          const names: string[] = Array.isArray(body?.names)
+            ? body.names.map((n: any) => String(n).trim()).filter(Boolean)
+            : String(body?.names || '')
+                .split(/[\n,]+/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+          if (names.length === 0) {
+            this.sendJson(res, 400, { ok: false, error: 'Minimal 1 nama pekerja wajib diisi.' });
+            return;
+          }
+          const pricePerPerson = Number(body?.pricePerPerson ?? cargoStore.getConfig().pricePerPerson);
+          const log = cargoStore.addShiftLog({
+            dateStr: body?.dateStr || undefined,
+            groupName: String(body?.groupName || cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO'),
+            shiftLabel: String(body?.shiftLabel || 'Manual'),
+            rosterGroup: body?.rosterGroup || 'CUSTOM',
+            names,
+            pricePerPerson,
+            totalAmount: names.length * pricePerPerson,
+            status: body?.status || 'TERKONFIRMASI',
+            triggerText: 'Input manual dari dashboard Bisnis Cargo',
+            replyText: cargoAiService.formatListReply(names),
+            aiProvider: 'MANUAL',
+            notes: body?.notes || undefined,
+          });
+          this.sendJson(res, 201, { ok: true, shift: log, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/cargo/shifts/') && url.endsWith('/status')) {
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const valid = ['TERKIRIM', 'TERKONFIRMASI', 'LUNAS', 'GAGAL', 'TERKUNCI_ADMIN', 'SIMULASI'];
+          if (!valid.includes(body?.status)) {
+            this.sendJson(res, 400, { ok: false, error: 'Status shift tidak valid.' });
+            return;
+          }
+          const updated = cargoStore.updateShiftStatus(id, body.status, body?.notes);
+          this.sendJson(res, updated ? 200 : 404, {
+            ok: Boolean(updated),
+            shift: updated,
+            cargo: cargoStore.getDashboardState(),
+          });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/cargo/shifts/')) {
+          const id = url.split('/')[4];
+          const ok = cargoStore.deleteShiftLog(id);
+          this.sendJson(res, ok ? 200 : 404, { ok, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/simulate') {
+          const body = await this.readJsonBody(req);
+          const text = String(body?.message || '').trim();
+          const isAdmin = body?.isAdmin !== false;
+          const senderName = String(body?.senderName || (isAdmin ? 'Admin JNT' : 'Anggota Grup')).trim();
+          if (!text) {
+            this.sendJson(res, 400, { ok: false, error: 'Teks pesan simulasi wajib diisi.' });
+            return;
+          }
+          const analysis = await cargoAiService.analyzeMessage(text, {
+            isAdmin,
+            senderName,
+            groupName: cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO FL GUDANG LAYANA',
+          });
+          let previewReply = '';
+          let previewProvider = analysis.aiProvider;
+          let slotInfo: any = null;
+          if (analysis.intent === 'OPEN_LIST' && analysis.shouldReply) {
+            const target = cargoStore.getTargetNamesForToday();
+            const selection = cargoAiService.selectNamesForList(
+              text,
+              target.members.map((m) => m.name)
+            );
+            slotInfo = selection;
+            previewReply = cargoAiService.composeFilledListReply(text, selection.selectedNames);
+          } else if (analysis.intent === 'SUSPICION_QUESTION') {
+            const anti = await cargoAiService.generateAntiSuspicionReply(senderName, text);
+            previewReply = anti.text;
+            previewProvider = anti.providerLabel;
+          }
+          this.sendJson(res, 200, {
+            ok: true,
+            analysis: { ...analysis, aiProvider: previewProvider },
+            slotInfo,
+            previewReply,
+            targetGroup: cargoStore.getTargetNamesForToday().rosterGroup,
+            cargo: cargoStore.getDashboardState(),
+          });
+          return;
+        }
+
+        if (method === 'DELETE' && url === '/api/cargo/logs') {
+          cargoStore.clearActivityLogs();
+          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          return;
+        }
+
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Not found' }));
       } catch (err) {
@@ -536,6 +724,7 @@ export class DashboardService {
       materialCourses: materialStore.getCourses(),
       vault: vaultStore.getAllDecrypted(),
       selfVaultNumber: targetStore.getSelfVaultNumber(),
+      cargo: cargoStore.getDashboardState(),
     };
   }
 
