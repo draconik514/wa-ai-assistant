@@ -333,6 +333,7 @@ async function loadState() {
     renderFinance();
     renderMaterials();
     renderVault();
+    renderCargo();
     updateNavBadges(s);
     adjustPollInterval(s.waConnected);
   } catch {
@@ -910,8 +911,8 @@ document.addEventListener('keydown', (e) => {
     document.getElementById(targetId)?.focus();
   } else if ((e.key === 'r' || e.key === 'R') && !document.getElementById('appView').classList.contains('hidden')) {
     manualRefresh();
-  } else if (['1', '2', '3', '4', '5'].includes(e.key) && !document.getElementById('appView').classList.contains('hidden')) {
-    const pages = ['overview', 'academic', 'finance', 'materials', 'vault'];
+  } else if (['1', '2', '3', '4', '5', '6'].includes(e.key) && !document.getElementById('appView').classList.contains('hidden')) {
+    const pages = ['overview', 'academic', 'finance', 'materials', 'vault', 'cargo'];
     const target = pages[Number(e.key) - 1];
     if (target) switchPage(target);
   }
@@ -947,6 +948,7 @@ function updateNavBadges(s) {
   setBadge('navBadgeFinance', (s.finance?.transactions || []).length);
   setBadge('navBadgeMaterials', (s.materials || []).length);
   setBadge('navBadgeVault', (s.vault || []).length);
+  setBadge('navBadgeCargo', s.cargo?.stats?.todayShifts || 0);
 }
 
 function switchPage(page) {
@@ -963,6 +965,560 @@ function switchPage(page) {
   });
   if (window.innerWidth <= 640) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+// --- PAGE 6: BISNIS CARGO (JNT CARGO FL GUDANG LAYANA) ---
+let cargoConfigHydrated = false;
+
+function formatCargoPreview(names, cfg) {
+  if (!names || names.length === 0) return 'Belum ada anggota aktif di kelompok ini.';
+  const prefix = (cfg.replyPrefix || '').trim();
+  const fmt = cfg.replyFormat || 'NUMBERED';
+  let body = '';
+  if (fmt === 'COMMA') body = names.join(', ');
+  else if (fmt === 'SIMPLE') body = names.join('\n');
+  else body = names.map((n, i) => `${i + 1}. ${n}`).join('\n');
+  return prefix ? `${prefix}\n${body}` : body;
+}
+
+function renderCargo() {
+  const cargo = appState?.cargo;
+  if (!cargo) return;
+  const cfg = cargo.config || {};
+  const stats = cargo.stats || {};
+
+  // Hero Badges
+  const enabledBadge = document.getElementById('cargoEnabledBadge');
+  const toggleBtn = document.getElementById('cargoToggleBtn');
+  if (enabledBadge) {
+    enabledBadge.textContent = cfg.enabled ? 'Auto-List ON' : 'Auto-List OFF';
+    enabledBadge.className = 'badge ' + (cfg.enabled ? 'badge-LOW' : 'badge-HIGH');
+  }
+  if (toggleBtn) {
+    toggleBtn.textContent = cfg.enabled ? 'Matikan Auto-List' : 'Aktifkan Auto-List';
+    toggleBtn.className = 'btn-sm ' + (cfg.enabled ? 'btn-red' : 'btn-green');
+  }
+
+  const lockBadge = document.getElementById('cargoLockBadge');
+  if (lockBadge) {
+    if (cfg.lastAnnounceLocked === true) {
+      lockBadge.textContent = '🔒 Grup Terkunci (Hanya Admin)';
+      lockBadge.className = 'badge badge-HIGH';
+    } else if (cfg.lastAnnounceLocked === false) {
+      lockBadge.textContent = '🔓 Grup Terbuka';
+      lockBadge.className = 'badge badge-LOW';
+    } else {
+      lockBadge.textContent = 'Grup Belum Dicek';
+      lockBadge.className = 'badge badge-MEDIUM';
+    }
+  }
+
+  const antiBadge = document.getElementById('cargoAntiBadge');
+  if (antiBadge) {
+    antiBadge.textContent = cfg.antiSuspicionEnabled ? 'Anti-Curiga Palu-Kaili ON' : 'Anti-Curiga OFF';
+    antiBadge.className = 'badge ' + (cfg.antiSuspicionEnabled ? 'badge-LOW' : 'badge-MEDIUM');
+  }
+
+  const groupBadge = document.getElementById('cargoActiveGroupBadge');
+  if (groupBadge) {
+    groupBadge.textContent = `Aktif Hari Ini: Kelompok ${stats.activeRosterGroup || 'A'}`;
+  }
+
+  // KPI Revenue
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setText('cargoTodayIncome', fmtRp(stats.todayIncome));
+  setText('cargoTodayShiftsChip', `${stats.todayShifts || 0}/${stats.maxShiftsPerDay || 1} shift`);
+  setText('cargoTodayPotential', `Potensi hari ini: ${fmtRp(stats.potentialDaily)}`);
+  setText('cargoWeekIncome', fmtRp(stats.weekIncome));
+  setText('cargoTotalShiftsChip', `${stats.totalShifts || 0} shift`);
+  setText('cargoMonthIncome', fmtRp(stats.monthIncome));
+  setText('cargoMonthPotential', `Potensi/bln: ${fmtRp(stats.potentialMonthly)}`);
+  setText('cargoPendingIncome', fmtRp(stats.pendingIncome));
+  setText('cargoPaidIncome', `Sudah Lunas: ${fmtRp(stats.paidIncome)}`);
+
+  // Preview Balasan
+  setText('cargoTodayRosterLabel', `Hari ini: Kelompok ${stats.activeRosterGroup || 'A'}`);
+  setText('cargoPreviewMeta', `${(stats.activeMemberNames || []).length} orang • ${fmtRp((stats.activeMemberNames || []).length * (cfg.pricePerPerson || 10000))}`);
+  setText('cargoReplyPreview', formatCargoPreview(stats.activeMemberNames || [], cfg));
+
+  // Roster List
+  const roster = cargo.roster || [];
+  setText('cargoRosterCount', String(roster.length));
+  const rosterBox = document.getElementById('cargoRosterList');
+  if (rosterBox) {
+    if (roster.length === 0) {
+      rosterBox.innerHTML = '<div class="empty-state">Belum ada nama di roster. Tambahkan nama teman Kelompok A &amp; B di atas.</div>';
+    } else {
+      rosterBox.innerHTML = roster
+        .map((m) => {
+          const nextGrp = m.group === 'A' ? 'B' : 'A';
+          return `<div class="cargo-roster-row">
+            <div>
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <strong>${esc(m.name)}</strong>
+                <span class="badge ${m.group === 'A' ? 'badge-LOW' : m.group === 'B' ? 'badge-MEDIUM' : 'badge-HIGH'}">Klp ${esc(m.group)}</span>
+                ${m.isSelf ? '<span class="badge badge-LOW">Saya</span>' : ''}
+                ${!m.active ? '<span class="badge badge-MEDIUM">Nonaktif</span>' : ''}
+              </div>
+              ${m.notes ? `<div class="muted" style="font-size:11.5px; margin-top:3px;">${esc(m.notes)}</div>` : ''}
+            </div>
+            <div class="cargo-row-actions">
+              <button type="button" class="btn-ghost btn-sm" onclick="toggleCargoMemberActive('${esc(m.id)}', ${!m.active})">${m.active ? 'Off' : 'On'}</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="moveCargoMemberGroup('${esc(m.id)}', '${nextGrp}')">→ ${nextGrp}</button>
+              <button type="button" class="btn-red btn-sm" onclick="deleteCargoMember('${esc(m.id)}')">Hapus</button>
+            </div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+
+  // Hydrate Config Form sekali atau saat tidak sedang difokus user
+  const activeTag = document.activeElement?.tagName;
+  const insideCargoForm = document.getElementById('cargoConfigForm')?.contains(document.activeElement);
+  if (!cargoConfigHydrated || (!insideCargoForm && activeTag !== 'INPUT' && activeTag !== 'SELECT' && activeTag !== 'TEXTAREA')) {
+    const setVal = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.value = v;
+    };
+    const setChk = (id, v) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = Boolean(v);
+    };
+    setVal('cargoGroupKeywords', (cfg.groupKeywords || []).join(', '));
+    setVal('cargoAdminNames', (cfg.adminNames || []).join(', '));
+    setVal('cargoPricePerPerson', cfg.pricePerPerson ?? 10000);
+    setVal('cargoMaxShifts', cfg.maxShiftsPerDay ?? 1);
+    setVal('cargoMaxNames', cfg.maxNamesPerReply ?? 5);
+    setVal('cargoRotationMode', cfg.rotationMode || 'AUTO_WEEKLY');
+    setVal('cargoActiveGroupSelect', cfg.activeRosterGroup || 'A');
+    setVal('cargoReplyFormat', cfg.replyFormat || 'COPY_LIST');
+    setVal('cargoReplyPrefix', cfg.replyPrefix || '');
+    setVal('cargoTypingMin', cfg.typingDelayMinSec ?? 3);
+    setVal('cargoTypingMax', cfg.typingDelayMaxSec ?? 7);
+    setVal('cargoCooldown', cfg.cooldownMinutes ?? 45);
+    setChk('cargoAdminOnlyStrict', cfg.adminOnlyStrict !== false);
+    setChk('cargoRespectLock', cfg.respectAnnounceLock !== false);
+    setChk('cargoAntiSuspicion', cfg.antiSuspicionEnabled !== false);
+    setChk('cargoNeverTakeAll', Boolean(cfg.neverTakeAllSlots));
+    setVal('cargoAiMode', cfg.aiMode || 'round_robin');
+    cargoConfigHydrated = true;
+  }
+
+  // Detected Admins Strip
+  const adminsBox = document.getElementById('cargoDetectedAdminsBox');
+  if (adminsBox) {
+    const admins = cfg.knownAdmins || [];
+    if (admins.length === 0) {
+      adminsBox.innerHTML = '<span class="muted" style="font-size:12px;">Admin WA terdeteksi otomatis: klik "Cek Status Grup &amp; Admin".</span>';
+    } else {
+      adminsBox.innerHTML =
+        `<span class="muted" style="font-size:11.5px; width:100%;">Admin WA terdeteksi (${admins.length}) di ${esc(cfg.lastGroupSubject || 'Grup')}:</span>` +
+        admins
+          .map((a) => {
+            const label = a.name || (a.pn || a.jid || '').split('@')[0];
+            return `<span class="badge badge-LOW" title="${esc(a.pn || a.jid)}">${esc(label)} (${esc(a.role)})</span>`;
+          })
+          .join('');
+    }
+  }
+
+  // AI Accounts Grid (2x Gemini + 2x Grok)
+  const aiGrid = document.getElementById('cargoAiAccountsGrid');
+  if (aiGrid && !aiGrid.contains(document.activeElement)) {
+    const accounts = cargo.aiAccounts || [];
+    aiGrid.innerHTML = accounts
+      .map((acc) => {
+        const isGrok = acc.provider === 'grok';
+        return `<div class="cargo-ai-card ${acc.hasKey ? 'is-configured' : ''}">
+          <div class="cargo-ai-card-head">
+            <div>
+              <strong>${esc(acc.label)}</strong>
+              <span class="badge ${acc.hasKey ? 'badge-LOW' : 'badge-MEDIUM'}" style="margin-left:6px;">${acc.hasKey ? 'Aktif: ' + esc(acc.maskedKey) : 'Belum Diisi'}</span>
+            </div>
+            <label class="cargo-check-inline">
+              <input type="checkbox" ${acc.enabled ? 'checked' : ''} onchange="toggleCargoAiEnabled('${esc(acc.id)}', this.checked)" />
+              <span>On</span>
+            </label>
+          </div>
+          <div class="form-row">
+            <input id="aiModel_${esc(acc.id)}" value="${esc(acc.model)}" placeholder="Model" />
+            ${isGrok ? `<input id="aiUrl_${esc(acc.id)}" value="${esc(acc.baseUrl || 'https://api.x.ai/v1')}" placeholder="Base URL" />` : ''}
+          </div>
+          <div style="display:flex; gap:6px;">
+            <input type="password" id="aiKey_${esc(acc.id)}" placeholder="${acc.hasKey ? 'Masukkan API Key baru untuk ganti...' : 'Tempel API Key di sini...'}" style="flex:1;" />
+            <button type="button" class="btn-primary btn-sm" onclick="saveCargoAiAccount('${esc(acc.id)}', ${isGrok})">Simpan</button>
+            ${acc.hasKey ? `<button type="button" class="btn-red btn-sm" onclick="clearCargoAiKey('${esc(acc.id)}')">Hapus</button>` : ''}
+          </div>
+          <div class="muted mono" style="font-size:11px; display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <span>Req: ${acc.requests || 0} • Err: ${acc.errors || 0}</span>
+            <span>${acc.lastUsedAt ? 'Terakhir: ' + formatRelativeTime(acc.lastUsedAt) : 'Belum dipakai'}</span>
+          </div>
+          ${acc.lastError ? `<div class="alert-error" style="font-size:11px; padding:5px 8px;">${esc(acc.lastError)}</div>` : ''}
+        </div>`;
+      })
+      .join('');
+  }
+
+  // Shift History & Billing
+  const shifts = cargo.shiftLogs || [];
+  setText('cargoShiftCount', String(shifts.length));
+  const shiftBox = document.getElementById('cargoShiftList');
+  if (shiftBox) {
+    if (shifts.length === 0) {
+      shiftBox.innerHTML = '<div class="empty-state">Belum ada riwayat shift. List otomatis yang terkirim akan tercatat di sini.</div>';
+    } else {
+      shiftBox.innerHTML = shifts
+        .map((s) => {
+          const badgeCls =
+            s.status === 'LUNAS'
+              ? 'badge-LOW'
+              : s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI'
+              ? 'badge-MEDIUM'
+              : 'badge-HIGH';
+          return `<div class="cargo-shift-row">
+            <div style="flex:1; min-width:0;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span class="badge ${badgeCls}">${esc(s.status)}</span>
+                <strong>${esc(s.dateStr)} • Shift ${esc(s.shiftLabel)}</strong>
+                <span class="muted mono" style="font-size:11.5px;">Klp ${esc(s.rosterGroup)}</span>
+                <span class="mono" style="color:#10b981; font-weight:700;">${fmtRp(s.totalAmount)}</span>
+              </div>
+              <div style="font-size:12.5px; margin-top:4px;">${esc((s.names || []).join(', ') || '-')}</div>
+              <div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.aiProvider || '')} ${s.notes ? '• ' + esc(s.notes) : ''}</div>
+            </div>
+            <div class="cargo-row-actions">
+              ${s.status !== 'LUNAS' && s.totalAmount > 0 ? `<button type="button" class="btn-green btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'LUNAS')">Lunas</button>` : ''}
+              ${s.status === 'TERKIRIM' ? `<button type="button" class="btn-amber btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'TERKONFIRMASI')">OK</button>` : ''}
+              <button type="button" class="btn-red btn-sm" onclick="deleteCargoShift('${esc(s.id)}')">Hapus</button>
+            </div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+
+  // Activity Log
+  const logs = cargo.activityLogs || [];
+  setText('cargoLogCount', String(logs.length));
+  const logBox = document.getElementById('cargoActivityList');
+  if (logBox) {
+    if (logs.length === 0) {
+      logBox.innerHTML = '<div class="empty-state">Belum ada aktivitas di grup cargo.</div>';
+    } else {
+      logBox.innerHTML = logs
+        .map((l) => {
+          const cls = l.level === 'success' ? 'badge-LOW' : l.level === 'warn' ? 'badge-MEDIUM' : l.level === 'error' ? 'badge-HIGH' : 'badge-LOW';
+          return `<div class="cargo-log-row">
+            <div style="flex:1;">
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <span class="badge ${cls}">${esc(l.event)}</span>
+                <span class="muted mono" style="font-size:11px;">${formatRelativeTime(l.timestamp)}</span>
+              </div>
+              <div style="font-size:12px; margin-top:3px; line-height:1.45;">${esc(l.detail)}</div>
+            </div>
+          </div>`;
+        })
+        .join('');
+    }
+  }
+}
+
+async function toggleCargoEnabled() {
+  const cur = Boolean(appState?.cargo?.config?.enabled);
+  try {
+    const res = await api('/api/cargo/config', {
+      method: 'POST',
+      body: JSON.stringify({ enabled: !cur }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(!cur ? 'Auto-List Cargo DIAKTIFKAN!' : 'Auto-List Cargo DIMATIKAN.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status cargo', 'error');
+  }
+}
+
+async function checkCargoGroupStatus() {
+  const btn = document.getElementById('cargoCheckGroupBtn');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api('/api/cargo/check-group', { method: 'POST' });
+    if (appState && res.cargo) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(res.message || 'Status grup diperbarui.', res.ok ? 'success' : 'error');
+  } catch (err) {
+    showToast(err.message || 'Gagal cek grup WA', 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveCargoConfig() {
+  const payload = {
+    groupKeywords: document.getElementById('cargoGroupKeywords').value.split(',').map((s) => s.trim()).filter(Boolean),
+    adminNames: document.getElementById('cargoAdminNames').value.split(',').map((s) => s.trim()).filter(Boolean),
+    pricePerPerson: Number(document.getElementById('cargoPricePerPerson').value || 10000),
+    maxShiftsPerDay: Number(document.getElementById('cargoMaxShifts').value || 1),
+    maxNamesPerReply: Number(document.getElementById('cargoMaxNames').value || 5),
+    rotationMode: document.getElementById('cargoRotationMode').value,
+    activeRosterGroup: document.getElementById('cargoActiveGroupSelect').value,
+    replyFormat: document.getElementById('cargoReplyFormat').value,
+    replyPrefix: document.getElementById('cargoReplyPrefix').value,
+    typingDelayMinSec: Number(document.getElementById('cargoTypingMin').value || 3),
+    typingDelayMaxSec: Number(document.getElementById('cargoTypingMax').value || 7),
+    cooldownMinutes: Number(document.getElementById('cargoCooldown').value || 45),
+    adminOnlyStrict: document.getElementById('cargoAdminOnlyStrict').checked,
+    respectAnnounceLock: document.getElementById('cargoRespectLock').checked,
+    antiSuspicionEnabled: document.getElementById('cargoAntiSuspicion').checked,
+    neverTakeAllSlots: document.getElementById('cargoNeverTakeAll').checked,
+  };
+  try {
+    const res = await api('/api/cargo/config', { method: 'POST', body: JSON.stringify(payload) });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast('Pengaturan Bisnis Cargo tersimpan!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal menyimpan pengaturan', 'error');
+  }
+}
+
+async function saveCargoAiMode() {
+  const mode = document.getElementById('cargoAiMode').value;
+  try {
+    const res = await api('/api/cargo/config', { method: 'POST', body: JSON.stringify({ aiMode: mode }) });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(`Mode rotasi AI diubah ke ${mode}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah mode AI', 'error');
+  }
+}
+
+async function saveCargoAiAccount(id, isGrok) {
+  const model = document.getElementById(`aiModel_${id}`)?.value?.trim();
+  const apiKey = document.getElementById(`aiKey_${id}`)?.value?.trim();
+  const baseUrl = isGrok ? document.getElementById(`aiUrl_${id}`)?.value?.trim() : undefined;
+  try {
+    const res = await api('/api/cargo/ai-account', {
+      method: 'POST',
+      body: JSON.stringify({ id, model, apiKey: apiKey || undefined, baseUrl }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    const keyInput = document.getElementById(`aiKey_${id}`);
+    if (keyInput) keyInput.value = '';
+    renderCargo();
+    showToast('Akun AI Cargo diperbarui!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal simpan akun AI', 'error');
+  }
+}
+
+async function toggleCargoAiEnabled(id, enabled) {
+  try {
+    const res = await api('/api/cargo/ai-account', {
+      method: 'POST',
+      body: JSON.stringify({ id, enabled }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status akun AI', 'error');
+  }
+}
+
+async function clearCargoAiKey(id) {
+  try {
+    const res = await api('/api/cargo/ai-account', {
+      method: 'POST',
+      body: JSON.stringify({ id, clearKey: true }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast('API Key akun dihapus.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal hapus key', 'error');
+  }
+}
+
+async function addCargoMember() {
+  const name = document.getElementById('cargoMemberName').value.trim();
+  if (!name) return;
+  const group = document.getElementById('cargoMemberGroup').value;
+  const notes = document.getElementById('cargoMemberNotes').value.trim();
+  const isSelf = document.getElementById('cargoMemberSelf').checked;
+  try {
+    const res = await api('/api/cargo/roster', {
+      method: 'POST',
+      body: JSON.stringify({ name, group, notes, isSelf }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    document.getElementById('cargoMemberName').value = '';
+    document.getElementById('cargoMemberNotes').value = '';
+    document.getElementById('cargoMemberSelf').checked = false;
+    renderCargo();
+    showToast(`${name} ditambahkan ke Kelompok ${group}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal tambah anggota', 'error');
+  }
+}
+
+async function toggleCargoMemberActive(id, active) {
+  try {
+    const res = await api(`/api/cargo/roster/${id}`, {
+      method: 'POST',
+      body: JSON.stringify({ active }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status anggota', 'error');
+  }
+}
+
+async function moveCargoMemberGroup(id, group) {
+  try {
+    const res = await api(`/api/cargo/roster/${id}`, {
+      method: 'POST',
+      body: JSON.stringify({ group }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(`Dipindah ke Kelompok ${group}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal pindah kelompok', 'error');
+  }
+}
+
+async function deleteCargoMember(id) {
+  try {
+    const res = await api(`/api/cargo/roster/${id}`, { method: 'DELETE' });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast('Anggota dihapus dari roster.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal hapus anggota', 'error');
+  }
+}
+
+function fillCargoSimPreset(kind) {
+  const ta = document.getElementById('cargoSimInput');
+  const chk = document.getElementById('cargoSimIsAdmin');
+  if (!ta || !chk) return;
+  if (kind === 'empty') {
+    chk.checked = true;
+    ta.value = `Daftar nama-nama yang masuk Besok\nJNT CARGO\nSENIN, 22 Desember 2026 (JAM MENYUSUL)\nDIBUTUHKAN 15 ORANG\n\n1. \n2. \n3. \n4. \n5. \n6. \n\n@all silahkan isi list ya`;
+  } else if (kind === 'partial4') {
+    chk.checked = true;
+    ta.value = `Dibutuhkan 5 orang besok pagi di Cargo\n1. Irgi\n2. \n3. \n4. \n5. `;
+  } else if (kind === 'continue8') {
+    chk.checked = true;
+    ta.value = `Dibutuhkan 8 orang besok pagi di JNT Cargo\n1. Irgi\n2. Mahol\n3. Nasar\n4. Bayu\n5. Wahyu`;
+  } else if (kind === 'full') {
+    chk.checked = true;
+    ta.value = `Dibutuhkan 5 orang besok pagi jam 07:44 di Express\n1. ABDILLAH IRMAN SIMUK\n2. Fikri\n3. Ahmad\n4. Fahreza\n5. Gilang Ramadhan`;
+  } else {
+    chk.checked = false;
+    ta.value = `Woy bro kok cepat banget ko masuk list? Pakai bot atau AI kah?`;
+  }
+}
+
+async function runCargoSimulator() {
+  const message = document.getElementById('cargoSimInput').value.trim();
+  const isAdmin = document.getElementById('cargoSimIsAdmin').checked;
+  const out = document.getElementById('cargoSimResult');
+  const btn = document.getElementById('cargoSimRunBtn');
+  if (!message) {
+    showToast('Masukkan teks simulasi dulu.', 'error');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  out.innerHTML = '<span class="muted">Menganalisis pesan dengan Cargo AI...</span>';
+  try {
+    const res = await api('/api/cargo/simulate', {
+      method: 'POST',
+      body: JSON.stringify({ message, isAdmin }),
+    });
+    const a = res.analysis;
+    const badgeCls = a.intent === 'OPEN_LIST' ? 'badge-LOW' : a.intent === 'SUSPICION_QUESTION' ? 'badge-MEDIUM' : 'badge-HIGH';
+    out.innerHTML = `
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span class="badge ${badgeCls}">${esc(a.intent)}</span>
+        <span class="badge badge-MEDIUM">Shift: ${esc(a.shiftLabel)}</span>
+        <span class="muted mono" style="font-size:11.5px;">${esc(a.aiProvider)} • conf ${Math.round((a.confidence || 0) * 100)}%</span>
+      </div>
+      <div style="font-size:12.5px; line-height:1.5;">${esc(a.reason)}</div>
+      ${res.slotInfo ? `<div class="muted mono" style="font-size:11.5px;">Slot: ${esc(res.slotInfo.filledCount)} terisi / butuh ${esc(res.slotInfo.neededCount ?? '?')} • Sisa: ${esc(res.slotInfo.remainingSlots ?? '?')} • Diisi: ${esc(res.slotInfo.selectedNames?.length || 0)} org (${esc(res.slotInfo.cappedReason)})</div>` : ''}
+      <div class="cargo-preview-box">
+        <div class="cargo-preview-head"><strong>${res.previewReply ? 'Balasan yang Akan Dikirim Bot:' : 'Bot TIDAK Akan Membalas'}</strong></div>
+        <pre class="cargo-preview-pre">${esc(res.previewReply || '(Diam / Tidak mengirim pesan ke grup)')}</pre>
+      </div>
+    `;
+    if (appState && res.cargo) appState.cargo = res.cargo;
+    renderCargo();
+  } catch (err) {
+    out.innerHTML = `<div class="alert-error">${esc(err.message || 'Simulasi gagal')}</div>`;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function addManualCargoShift() {
+  const names = document.getElementById('cargoManualShiftNames').value.trim();
+  if (!names) return;
+  const shiftLabel = document.getElementById('cargoManualShiftLabel').value;
+  const rosterGroup = document.getElementById('cargoManualShiftGroup').value;
+  try {
+    const res = await api('/api/cargo/shifts', {
+      method: 'POST',
+      body: JSON.stringify({ names, shiftLabel, rosterGroup, status: 'TERKONFIRMASI' }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    document.getElementById('cargoManualShiftNames').value = '';
+    renderCargo();
+    showToast('Shift berhasil dicatat!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal mencatat shift', 'error');
+  }
+}
+
+async function setCargoShiftStatus(id, status) {
+  try {
+    const res = await api(`/api/cargo/shifts/${id}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(`Status shift diubah menjadi ${status}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status shift', 'error');
+  }
+}
+
+async function deleteCargoShift(id) {
+  try {
+    const res = await api(`/api/cargo/shifts/${id}`, { method: 'DELETE' });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast('Riwayat shift dihapus.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal hapus shift', 'error');
+  }
+}
+
+async function clearCargoLogs() {
+  try {
+    const res = await api('/api/cargo/logs', { method: 'DELETE' });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast('Log aktivitas cargo dibersihkan.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal bersihkan log', 'error');
   }
 }
 
