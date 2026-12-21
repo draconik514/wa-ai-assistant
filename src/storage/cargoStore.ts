@@ -1,0 +1,780 @@
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+
+export type CargoRosterGroup = 'A' | 'B' | 'CADANGAN';
+export type CargoRotationMode = 'MANUAL' | 'AUTO_WEEKLY' | 'ALTERNATE';
+export type CargoShiftStatus =
+  | 'TERKIRIM'
+  | 'TERKONFIRMASI'
+  | 'LUNAS'
+  | 'GAGAL'
+  | 'TERKUNCI_ADMIN'
+  | 'SIMULASI';
+
+export interface CargoAiAccount {
+  id: string;
+  provider: 'gemini' | 'grok';
+  label: string;
+  apiKey: string;
+  baseUrl?: string;
+  model: string;
+  enabled: boolean;
+  requests: number;
+  errors: number;
+  lastUsedAt: string | null;
+  lastError: string | null;
+}
+
+export interface CargoMember {
+  id: string;
+  name: string;
+  group: CargoRosterGroup;
+  isSelf?: boolean;
+  active: boolean;
+  phone?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface CargoKnownAdmin {
+  jid: string;
+  pn?: string;
+  name?: string;
+  role: 'admin' | 'superadmin';
+}
+
+export interface CargoShiftLog {
+  id: string;
+  dateStr: string; // YYYY-MM-DD in Asia/Makassar
+  timestamp: string;
+  groupName: string;
+  shiftLabel: string;
+  rosterGroup: CargoRosterGroup | 'CUSTOM';
+  names: string[];
+  pricePerPerson: number;
+  totalAmount: number;
+  status: CargoShiftStatus;
+  triggerText: string;
+  replyText: string;
+  aiProvider: string;
+  notes?: string;
+  triggerMsgId?: string;
+}
+
+export interface CargoActivityLog {
+  id: string;
+  timestamp: string;
+  level: 'info' | 'success' | 'warn' | 'error';
+  event: string;
+  detail: string;
+  sender?: string;
+}
+
+export interface CargoConfig {
+  enabled: boolean;
+  antiSuspicionEnabled: boolean;
+  groupKeywords: string[];
+  adminNames: string[];
+  adminOnlyStrict: boolean;
+  respectAnnounceLock: boolean;
+  pricePerPerson: number;
+  maxShiftsPerDay: number;
+  maxNamesPerReply: number;
+  activeRosterGroup: 'A' | 'B' | 'ALL';
+  rotationMode: CargoRotationMode;
+  typingDelayMinSec: number;
+  typingDelayMaxSec: number;
+  replyFormat: 'COPY_LIST' | 'NUMBERED' | 'COMMA' | 'SIMPLE';
+  replyPrefix: string;
+  neverTakeAllSlots: boolean;
+  cooldownMinutes: number;
+  antiSuspicionCooldownMinutes: number;
+  aiMode: 'round_robin' | 'fallback';
+  lastAnnounceLocked: boolean | null;
+  lastGroupCheckAt: string | null;
+  lastGroupJid: string | null;
+  lastGroupSubject: string | null;
+  lastReplyAt: string | null;
+  lastAntiSuspicionAt: string | null;
+  knownAdmins: CargoKnownAdmin[];
+}
+
+export interface CargoData {
+  config: CargoConfig;
+  aiAccounts: CargoAiAccount[];
+  roster: CargoMember[];
+  shiftLogs: CargoShiftLog[];
+  activityLogs: CargoActivityLog[];
+  repliedMsgIds: string[];
+}
+
+const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CARGO_FILE = path.join(DATA_DIR, 'cargo.json');
+
+function getTodayMakassar(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Makassar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function getMakassarDayOfWeek(): number {
+  try {
+    const weekday = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Makassar',
+      weekday: 'short',
+    }).format(new Date());
+    const map: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6,
+    };
+    return map[weekday] ?? new Date().getDay();
+  } catch {
+    return new Date().getDay();
+  }
+}
+
+function createDefaultAiAccounts(): CargoAiAccount[] {
+  return [
+    {
+      id: 'gemini-1',
+      provider: 'gemini',
+      label: 'Gemini Akun 1',
+      apiKey: '',
+      model: 'gemini-2.5-flash',
+      enabled: true,
+      requests: 0,
+      errors: 0,
+      lastUsedAt: null,
+      lastError: null,
+    },
+    {
+      id: 'gemini-2',
+      provider: 'gemini',
+      label: 'Gemini Akun 2',
+      apiKey: '',
+      model: 'gemini-2.5-flash',
+      enabled: true,
+      requests: 0,
+      errors: 0,
+      lastUsedAt: null,
+      lastError: null,
+    },
+    {
+      id: 'grok-1',
+      provider: 'grok',
+      label: 'Grok Akun 1',
+      apiKey: '',
+      baseUrl: 'https://api.x.ai/v1',
+      model: 'grok-3-mini-fast',
+      enabled: true,
+      requests: 0,
+      errors: 0,
+      lastUsedAt: null,
+      lastError: null,
+    },
+    {
+      id: 'grok-2',
+      provider: 'grok',
+      label: 'Grok Akun 2',
+      apiKey: '',
+      baseUrl: 'https://api.x.ai/v1',
+      model: 'grok-3-mini-fast',
+      enabled: true,
+      requests: 0,
+      errors: 0,
+      lastUsedAt: null,
+      lastError: null,
+    },
+  ];
+}
+
+function createDefaultData(): CargoData {
+  const now = new Date().toISOString();
+  return {
+    config: {
+      enabled: false, // Aman secara default sampai user siap & sudah cek grup/roster
+      antiSuspicionEnabled: true,
+      groupKeywords: ['JNT CARGO FL GUDANG LAYANA'],
+      adminNames: [],
+      adminOnlyStrict: true,
+      respectAnnounceLock: true,
+      pricePerPerson: 10000,
+      maxShiftsPerDay: 1,
+      maxNamesPerReply: 5,
+      activeRosterGroup: 'A',
+      rotationMode: 'AUTO_WEEKLY',
+      typingDelayMinSec: 3,
+      typingDelayMaxSec: 7,
+      replyFormat: 'COPY_LIST',
+      replyPrefix: '',
+      neverTakeAllSlots: false,
+      cooldownMinutes: 45,
+      antiSuspicionCooldownMinutes: 20,
+      aiMode: 'round_robin',
+      lastAnnounceLocked: null,
+      lastGroupCheckAt: null,
+      lastGroupJid: null,
+      lastGroupSubject: null,
+      lastReplyAt: null,
+      lastAntiSuspicionAt: null,
+      knownAdmins: [],
+    },
+    aiAccounts: createDefaultAiAccounts(),
+    roster: [
+      { id: 'c_ex_1', name: 'Ajid', group: 'A', active: true, notes: 'Adik (contoh - bisa diedit/hapus)', createdAt: now },
+      { id: 'c_ex_2', name: 'Ruslan', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_3', name: 'Ruslin', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_4', name: 'Abe', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_5', name: 'Radit', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+    ],
+    shiftLogs: [],
+    activityLogs: [],
+    repliedMsgIds: [],
+  };
+}
+
+export function maskApiKey(key: string): string {
+  const clean = (key || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return '••••••••';
+  return `${clean.slice(0, 4)}••••${clean.slice(-4)}`;
+}
+
+export class CargoStore {
+  private data: CargoData;
+
+  constructor() {
+    this.data = createDefaultData();
+    this.load();
+  }
+
+  private load() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      if (!fs.existsSync(CARGO_FILE)) {
+        this.save();
+        return;
+      }
+      const raw = JSON.parse(fs.readFileSync(CARGO_FILE, 'utf-8')) as Partial<CargoData>;
+      const def = createDefaultData();
+
+      this.data = {
+        config: {
+          ...def.config,
+          ...(raw.config || {}),
+          groupKeywords:
+            Array.isArray(raw.config?.groupKeywords) && raw.config.groupKeywords.length > 0
+              ? raw.config.groupKeywords
+              : def.config.groupKeywords,
+          adminNames: Array.isArray(raw.config?.adminNames) ? raw.config.adminNames : [],
+          knownAdmins: Array.isArray(raw.config?.knownAdmins) ? raw.config.knownAdmins : [],
+        },
+        aiAccounts: def.aiAccounts.map((slot) => {
+          const saved = raw.aiAccounts?.find((a) => a.id === slot.id);
+          return saved ? { ...slot, ...saved } : slot;
+        }),
+        roster: Array.isArray(raw.roster) ? raw.roster : def.roster,
+        shiftLogs: Array.isArray(raw.shiftLogs) ? raw.shiftLogs : [],
+        activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs : [],
+        repliedMsgIds: Array.isArray(raw.repliedMsgIds) ? raw.repliedMsgIds : [],
+      };
+    } catch (err) {
+      console.error('[CargoStore] Gagal memuat cargo.json:', err);
+    }
+  }
+
+  public save() {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(CARGO_FILE, JSON.stringify(this.data, null, 2), 'utf-8');
+    } catch (err) {
+      console.error('[CargoStore] Gagal menyimpan cargo.json:', err);
+    }
+  }
+
+  public getConfig(): CargoConfig {
+    return this.data.config;
+  }
+
+  public updateConfig(patch: Partial<CargoConfig>): CargoConfig {
+    const c = this.data.config;
+    if (typeof patch.enabled === 'boolean') c.enabled = patch.enabled;
+    if (typeof patch.antiSuspicionEnabled === 'boolean') c.antiSuspicionEnabled = patch.antiSuspicionEnabled;
+    if (typeof patch.adminOnlyStrict === 'boolean') c.adminOnlyStrict = patch.adminOnlyStrict;
+    if (typeof patch.respectAnnounceLock === 'boolean') c.respectAnnounceLock = patch.respectAnnounceLock;
+    if (Array.isArray(patch.groupKeywords)) {
+      const cleaned = patch.groupKeywords.map((s) => String(s).trim()).filter(Boolean);
+      c.groupKeywords = cleaned.length > 0 ? cleaned : ['JNT CARGO FL GUDANG LAYANA'];
+    }
+    if (Array.isArray(patch.adminNames)) {
+      c.adminNames = patch.adminNames.map((s) => String(s).trim()).filter(Boolean);
+    }
+    if (patch.pricePerPerson !== undefined && Number.isFinite(Number(patch.pricePerPerson))) {
+      c.pricePerPerson = Math.max(0, Math.round(Number(patch.pricePerPerson)));
+    }
+    if (patch.maxShiftsPerDay !== undefined && Number.isFinite(Number(patch.maxShiftsPerDay))) {
+      c.maxShiftsPerDay = Math.max(1, Math.min(5, Math.round(Number(patch.maxShiftsPerDay))));
+    }
+    if (patch.maxNamesPerReply !== undefined && Number.isFinite(Number(patch.maxNamesPerReply))) {
+      c.maxNamesPerReply = Math.max(1, Math.min(20, Math.round(Number(patch.maxNamesPerReply))));
+    }
+    if (patch.activeRosterGroup && ['A', 'B', 'ALL'].includes(patch.activeRosterGroup)) {
+      c.activeRosterGroup = patch.activeRosterGroup;
+    }
+    if (patch.rotationMode && ['MANUAL', 'AUTO_WEEKLY', 'ALTERNATE'].includes(patch.rotationMode)) {
+      c.rotationMode = patch.rotationMode;
+    }
+    if (patch.typingDelayMinSec !== undefined && Number.isFinite(Number(patch.typingDelayMinSec))) {
+      c.typingDelayMinSec = Math.max(1, Math.min(30, Math.round(Number(patch.typingDelayMinSec))));
+    }
+    if (patch.typingDelayMaxSec !== undefined && Number.isFinite(Number(patch.typingDelayMaxSec))) {
+      c.typingDelayMaxSec = Math.max(c.typingDelayMinSec, Math.min(45, Math.round(Number(patch.typingDelayMaxSec))));
+    }
+    if (patch.replyFormat && ['COPY_LIST', 'NUMBERED', 'COMMA', 'SIMPLE'].includes(patch.replyFormat)) {
+      c.replyFormat = patch.replyFormat;
+    }
+    if (typeof patch.replyPrefix === 'string') {
+      c.replyPrefix = patch.replyPrefix.trim().slice(0, 80);
+    }
+    if (typeof patch.neverTakeAllSlots === 'boolean') {
+      c.neverTakeAllSlots = patch.neverTakeAllSlots;
+    }
+    if (patch.cooldownMinutes !== undefined && Number.isFinite(Number(patch.cooldownMinutes))) {
+      c.cooldownMinutes = Math.max(1, Math.min(720, Math.round(Number(patch.cooldownMinutes))));
+    }
+    if (patch.antiSuspicionCooldownMinutes !== undefined && Number.isFinite(Number(patch.antiSuspicionCooldownMinutes))) {
+      c.antiSuspicionCooldownMinutes = Math.max(1, Math.min(240, Math.round(Number(patch.antiSuspicionCooldownMinutes))));
+    }
+    if (patch.aiMode && ['round_robin', 'fallback'].includes(patch.aiMode)) {
+      c.aiMode = patch.aiMode;
+    }
+    this.save();
+    return c;
+  }
+
+  public isCargoGroup(groupName: string): boolean {
+    if (!groupName) return false;
+    const low = groupName.trim().toLowerCase();
+    return this.data.config.groupKeywords.some((kw) => {
+      const k = kw.trim().toLowerCase();
+      return k.length > 0 && low.includes(k);
+    });
+  }
+
+  public updateGroupMetaSnapshot(info: {
+    groupJid: string;
+    subject: string;
+    announceLocked: boolean;
+    admins: CargoKnownAdmin[];
+  }) {
+    this.data.config.lastGroupJid = info.groupJid;
+    this.data.config.lastGroupSubject = info.subject;
+    this.data.config.lastAnnounceLocked = info.announceLocked;
+    this.data.config.lastGroupCheckAt = new Date().toISOString();
+    this.data.config.knownAdmins = info.admins;
+    this.save();
+  }
+
+  public isManualAdminMatch(senderName: string, combinedJid: string): boolean {
+    const manual = this.data.config.adminNames || [];
+    if (manual.length === 0) return false;
+    const lowName = (senderName || '').toLowerCase();
+    return manual.some((entry) => {
+      const clean = entry.trim().toLowerCase();
+      if (!clean) return false;
+      const digits = entry.replace(/[^0-9]/g, '');
+      return lowName.includes(clean) || (digits.length >= 6 && combinedJid.includes(digits));
+    });
+  }
+
+  // --- AI ACCOUNTS (2x Gemini + 2x Grok) ---
+  public getRawAiAccounts(): CargoAiAccount[] {
+    return this.data.aiAccounts;
+  }
+
+  public getMaskedAiAccounts() {
+    return this.data.aiAccounts.map((acc) => ({
+      id: acc.id,
+      provider: acc.provider,
+      label: acc.label,
+      hasKey: Boolean(acc.apiKey && acc.apiKey.trim().length > 5),
+      maskedKey: maskApiKey(acc.apiKey),
+      baseUrl: acc.baseUrl || '',
+      model: acc.model,
+      enabled: acc.enabled,
+      requests: acc.requests,
+      errors: acc.errors,
+      lastUsedAt: acc.lastUsedAt,
+      lastError: acc.lastError,
+    }));
+  }
+
+  public updateAiAccount(
+    id: string,
+    patch: {
+      label?: string;
+      apiKey?: string;
+      clearKey?: boolean;
+      baseUrl?: string;
+      model?: string;
+      enabled?: boolean;
+    }
+  ): CargoAiAccount | null {
+    const acc = this.data.aiAccounts.find((a) => a.id === id);
+    if (!acc) return null;
+
+    if (typeof patch.label === 'string' && patch.label.trim()) {
+      acc.label = patch.label.trim().slice(0, 40);
+    }
+    if (patch.clearKey) {
+      acc.apiKey = '';
+      acc.lastError = null;
+    } else if (typeof patch.apiKey === 'string' && patch.apiKey.trim()) {
+      acc.apiKey = patch.apiKey.trim();
+      acc.lastError = null;
+    }
+    if (typeof patch.baseUrl === 'string' && patch.baseUrl.trim()) {
+      acc.baseUrl = patch.baseUrl.trim().replace(/\/+$/, '');
+    }
+    if (typeof patch.model === 'string' && patch.model.trim()) {
+      acc.model = patch.model.trim();
+    }
+    if (typeof patch.enabled === 'boolean') {
+      acc.enabled = patch.enabled;
+    }
+
+    this.save();
+    return acc;
+  }
+
+  public recordAiSuccess(id: string) {
+    const acc = this.data.aiAccounts.find((a) => a.id === id);
+    if (!acc) return;
+    acc.requests += 1;
+    acc.lastUsedAt = new Date().toISOString();
+    acc.lastError = null;
+    this.save();
+  }
+
+  public recordAiError(id: string, errMsg: string) {
+    const acc = this.data.aiAccounts.find((a) => a.id === id);
+    if (!acc) return;
+    acc.errors += 1;
+    acc.lastError = String(errMsg).slice(0, 200);
+    this.save();
+  }
+
+  // --- ROSTER MANAGEMENT ---
+  public getRoster(): CargoMember[] {
+    return this.data.roster;
+  }
+
+  public addMember(input: {
+    name: string;
+    group: CargoRosterGroup;
+    isSelf?: boolean;
+    phone?: string;
+    notes?: string;
+    active?: boolean;
+  }): CargoMember {
+    const member: CargoMember = {
+      id: 'cm_' + crypto.randomBytes(4).toString('hex'),
+      name: input.name.trim(),
+      group: ['A', 'B', 'CADANGAN'].includes(input.group) ? input.group : 'A',
+      isSelf: Boolean(input.isSelf),
+      active: input.active !== false,
+      phone: input.phone?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    this.data.roster.push(member);
+    this.save();
+    return member;
+  }
+
+  public updateMember(id: string, patch: Partial<CargoMember>): CargoMember | null {
+    const m = this.data.roster.find((x) => x.id === id);
+    if (!m) return null;
+    if (typeof patch.name === 'string' && patch.name.trim()) m.name = patch.name.trim();
+    if (patch.group && ['A', 'B', 'CADANGAN'].includes(patch.group)) m.group = patch.group;
+    if (typeof patch.isSelf === 'boolean') m.isSelf = patch.isSelf;
+    if (typeof patch.active === 'boolean') m.active = patch.active;
+    if (typeof patch.phone === 'string') m.phone = patch.phone.trim() || undefined;
+    if (typeof patch.notes === 'string') m.notes = patch.notes.trim() || undefined;
+    this.save();
+    return m;
+  }
+
+  public deleteMember(id: string): boolean {
+    const before = this.data.roster.length;
+    this.data.roster = this.data.roster.filter((x) => x.id !== id);
+    if (this.data.roster.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * Menentukan kelompok aktif hari ini berdasarkan aturan rotasi anti-curiga:
+   * - MANUAL: ikut setting activeRosterGroup
+   * - AUTO_WEEKLY: 3 hari Kelompok A (Senin-Rabu), 4 hari Kelompok B (Kamis-Minggu)
+   * - ALTERNATE: selang-seling hari ganjil/genap
+   */
+  public resolveActiveGroupForToday(): 'A' | 'B' | 'ALL' {
+    const cfg = this.data.config;
+    if (cfg.rotationMode === 'MANUAL') return cfg.activeRosterGroup;
+
+    if (cfg.rotationMode === 'AUTO_WEEKLY') {
+      const dow = getMakassarDayOfWeek(); // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+      const hasA = this.data.roster.some((m) => m.group === 'A' && m.active);
+      const hasB = this.data.roster.some((m) => m.group === 'B' && m.active);
+      // 3 hari A (Senin, Selasa, Rabu), 4 hari B (Kamis, Jumat, Sabtu, Minggu)
+      const preferred: 'A' | 'B' = dow >= 1 && dow <= 3 ? 'A' : 'B';
+      if (preferred === 'A' && hasA) return 'A';
+      if (preferred === 'B' && hasB) return 'B';
+      return hasA ? 'A' : hasB ? 'B' : 'ALL';
+    }
+
+    // ALTERNATE
+    const dayNum = parseInt(getTodayMakassar().split('-')[2] || '1', 10);
+    const hasA = this.data.roster.some((m) => m.group === 'A' && m.active);
+    const hasB = this.data.roster.some((m) => m.group === 'B' && m.active);
+    const preferred: 'A' | 'B' = dayNum % 2 === 1 ? 'A' : 'B';
+    if (preferred === 'A' && hasA) return 'A';
+    if (preferred === 'B' && hasB) return 'B';
+    return hasA ? 'A' : hasB ? 'B' : 'ALL';
+  }
+
+  public getTargetNamesForToday(): {
+    rosterGroup: 'A' | 'B' | 'ALL';
+    members: CargoMember[];
+  } {
+    const group = this.resolveActiveGroupForToday();
+    const activeMembers = this.data.roster.filter((m) => m.active);
+    const filtered =
+      group === 'ALL'
+        ? activeMembers
+        : activeMembers.filter((m) => m.group === group);
+    const finalList = filtered.slice(0, this.data.config.maxNamesPerReply);
+    return { rosterGroup: group, members: finalList };
+  }
+
+  // --- SHIFT & DEDUP ---
+  public hasRepliedMessage(msgId?: string): boolean {
+    if (!msgId) return false;
+    return this.data.repliedMsgIds.includes(msgId);
+  }
+
+  public markRepliedMessage(msgId?: string) {
+    if (!msgId) return;
+    if (!this.data.repliedMsgIds.includes(msgId)) {
+      this.data.repliedMsgIds.push(msgId);
+      if (this.data.repliedMsgIds.length > 300) {
+        this.data.repliedMsgIds = this.data.repliedMsgIds.slice(-300);
+      }
+      this.save();
+    }
+  }
+
+  public getShiftsCountToday(): number {
+    const today = getTodayMakassar();
+    return this.data.shiftLogs.filter(
+      (s) =>
+        s.dateStr === today &&
+        (s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI' || s.status === 'LUNAS')
+    ).length;
+  }
+
+  public canReplyNow(): { ok: boolean; reason?: string } {
+    const cfg = this.data.config;
+    const todayCount = this.getShiftsCountToday();
+    if (todayCount >= cfg.maxShiftsPerDay) {
+      return {
+        ok: false,
+        reason: `Batas ${cfg.maxShiftsPerDay} shift/hari sudah tercapai (${todayCount}/${cfg.maxShiftsPerDay})`,
+      };
+    }
+
+    if (cfg.lastReplyAt) {
+      const elapsedMin = (Date.now() - new Date(cfg.lastReplyAt).getTime()) / 60000;
+      if (elapsedMin < cfg.cooldownMinutes) {
+        return {
+          ok: false,
+          reason: `Cooldown aktif (${Math.ceil(cfg.cooldownMinutes - elapsedMin)} menit lagi)`,
+        };
+      }
+    }
+
+    return { ok: true };
+  }
+
+  public canSendAntiSuspicionReply(): boolean {
+    const cfg = this.data.config;
+    if (!cfg.antiSuspicionEnabled) return false;
+    if (!cfg.lastAntiSuspicionAt) return true;
+    const elapsedMin = (Date.now() - new Date(cfg.lastAntiSuspicionAt).getTime()) / 60000;
+    return elapsedMin >= cfg.antiSuspicionCooldownMinutes;
+  }
+
+  public recordAntiSuspicionSent() {
+    this.data.config.lastAntiSuspicionAt = new Date().toISOString();
+    this.save();
+  }
+
+  public addShiftLog(input: Omit<CargoShiftLog, 'id' | 'dateStr' | 'timestamp'> & { dateStr?: string }): CargoShiftLog {
+    const log: CargoShiftLog = {
+      id: 'cs_' + crypto.randomBytes(4).toString('hex'),
+      dateStr: input.dateStr || getTodayMakassar(),
+      timestamp: new Date().toISOString(),
+      ...input,
+    };
+    this.data.shiftLogs.unshift(log);
+    if (this.data.shiftLogs.length > 500) {
+      this.data.shiftLogs = this.data.shiftLogs.slice(0, 500);
+    }
+    if (log.status === 'TERKIRIM') {
+      this.data.config.lastReplyAt = log.timestamp;
+    }
+    this.save();
+    return log;
+  }
+
+  public updateShiftStatus(id: string, status: CargoShiftStatus, notes?: string): CargoShiftLog | null {
+    const log = this.data.shiftLogs.find((s) => s.id === id);
+    if (!log) return null;
+    log.status = status;
+    if (notes !== undefined) log.notes = notes;
+    this.save();
+    return log;
+  }
+
+  public deleteShiftLog(id: string): boolean {
+    const before = this.data.shiftLogs.length;
+    this.data.shiftLogs = this.data.shiftLogs.filter((s) => s.id !== id);
+    if (this.data.shiftLogs.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
+  public getShiftLogs(): CargoShiftLog[] {
+    return this.data.shiftLogs;
+  }
+
+  // --- ACTIVITY LOGS ---
+  public addActivity(
+    level: 'info' | 'success' | 'warn' | 'error',
+    event: string,
+    detail: string,
+    sender?: string
+  ) {
+    this.data.activityLogs.unshift({
+      id: 'ca_' + crypto.randomBytes(3).toString('hex'),
+      timestamp: new Date().toISOString(),
+      level,
+      event,
+      detail: detail.slice(0, 320),
+      sender,
+    });
+    if (this.data.activityLogs.length > 60) {
+      this.data.activityLogs = this.data.activityLogs.slice(0, 60);
+    }
+    this.save();
+  }
+
+  public getActivityLogs(): CargoActivityLog[] {
+    return this.data.activityLogs;
+  }
+
+  public clearActivityLogs() {
+    this.data.activityLogs = [];
+    this.save();
+  }
+
+  // --- REVENUE & STATS ---
+  public getStats() {
+    const today = getTodayMakassar();
+    const nowMs = Date.now();
+    const weekAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+    const monthPrefix = today.slice(0, 7);
+
+    const billableStatuses: CargoShiftStatus[] = ['TERKIRIM', 'TERKONFIRMASI', 'LUNAS'];
+    let todayIncome = 0;
+    let weekIncome = 0;
+    let monthIncome = 0;
+    let paidIncome = 0;
+    let pendingIncome = 0;
+    let totalShifts = 0;
+    let todayShifts = 0;
+
+    for (const s of this.data.shiftLogs) {
+      if (!billableStatuses.includes(s.status)) continue;
+      totalShifts += 1;
+      const amt = Number(s.totalAmount) || 0;
+      const ts = new Date(s.timestamp).getTime();
+
+      if (s.dateStr === today) {
+        todayIncome += amt;
+        todayShifts += 1;
+      }
+      if (ts >= weekAgoMs) weekIncome += amt;
+      if (s.dateStr.startsWith(monthPrefix)) monthIncome += amt;
+
+      if (s.status === 'LUNAS') paidIncome += amt;
+      else pendingIncome += amt;
+    }
+
+    const activeRoster = this.getTargetNamesForToday();
+    const potentialDaily = activeRoster.members.length * this.data.config.pricePerPerson;
+    const potentialMonthly = potentialDaily * 30;
+
+    return {
+      todayStr: today,
+      todayIncome,
+      weekIncome,
+      monthIncome,
+      paidIncome,
+      pendingIncome,
+      totalShifts,
+      todayShifts,
+      maxShiftsPerDay: this.data.config.maxShiftsPerDay,
+      activeRosterGroup: activeRoster.rosterGroup,
+      activeMemberCount: activeRoster.members.length,
+      activeMemberNames: activeRoster.members.map((m) => m.name),
+      potentialDaily,
+      potentialMonthly,
+    };
+  }
+
+  public getDashboardState() {
+    return {
+      config: this.data.config,
+      stats: this.getStats(),
+      aiAccounts: this.getMaskedAiAccounts(),
+      roster: this.data.roster,
+      shiftLogs: this.data.shiftLogs.slice(0, 80),
+      activityLogs: this.data.activityLogs.slice(0, 50),
+    };
+  }
+}
+
+export const cargoStore = new CargoStore();
