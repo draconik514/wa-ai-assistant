@@ -968,11 +968,21 @@ function switchPage(page) {
   }
 }
 
-// --- PAGE 6: BISNIS CARGO (JNT CARGO FL GUDANG LAYANA) ---
+// --- PAGE 6: BISNIS CARGO & EXPRESS (JNT FL) ---
 let cargoConfigHydrated = false;
+let cargoRosterFilter = 'ALL';
+
+function setCargoRosterFilter(filter) {
+  cargoRosterFilter = filter;
+  ['ALL', 'CARGO', 'EXPRESS'].forEach((k) => {
+    const btn = document.getElementById('rosterFilter' + k);
+    if (btn) btn.classList.toggle('is-active', k === filter);
+  });
+  renderCargo();
+}
 
 function formatCargoPreview(names, cfg) {
-  if (!names || names.length === 0) return 'Belum ada anggota aktif di kelompok ini.';
+  if (!names || names.length === 0) return 'Belum ada anggota aktif.';
   const prefix = (cfg.replyPrefix || '').trim();
   const fmt = cfg.replyFormat || 'NUMBERED';
   let body = '';
@@ -987,30 +997,56 @@ function renderCargo() {
   if (!cargo) return;
   const cfg = cargo.config || {};
   const stats = cargo.stats || {};
+  const unitPrice = cfg.pricePerPerson ?? 7000;
 
   // Hero Badges
   const enabledBadge = document.getElementById('cargoEnabledBadge');
   const toggleBtn = document.getElementById('cargoToggleBtn');
   if (enabledBadge) {
-    enabledBadge.textContent = cfg.enabled ? 'Auto-List ON' : 'Auto-List OFF';
+    enabledBadge.textContent = cfg.enabled ? 'Cargo ON' : 'Cargo OFF';
     enabledBadge.className = 'badge ' + (cfg.enabled ? 'badge-LOW' : 'badge-HIGH');
   }
   if (toggleBtn) {
-    toggleBtn.textContent = cfg.enabled ? 'Matikan Auto-List' : 'Aktifkan Auto-List';
+    toggleBtn.textContent = cfg.enabled ? 'Matikan Cargo' : 'Aktifkan Cargo';
     toggleBtn.className = 'btn-sm ' + (cfg.enabled ? 'btn-red' : 'btn-green');
+  }
+
+  const expEnabledBadge = document.getElementById('expressEnabledBadge');
+  const expToggleBtn = document.getElementById('expressToggleBtn');
+  if (expEnabledBadge) {
+    expEnabledBadge.textContent = cfg.expressEnabled ? 'Express ON' : 'Express OFF';
+    expEnabledBadge.className = 'badge ' + (cfg.expressEnabled ? 'badge-LOW' : 'badge-HIGH');
+  }
+  if (expToggleBtn) {
+    expToggleBtn.textContent = cfg.expressEnabled ? 'Matikan Express' : 'Aktifkan Express';
+    expToggleBtn.className = 'btn-sm ' + (cfg.expressEnabled ? 'btn-red' : 'btn-green');
   }
 
   const lockBadge = document.getElementById('cargoLockBadge');
   if (lockBadge) {
     if (cfg.lastAnnounceLocked === true) {
-      lockBadge.textContent = '🔒 Grup Terkunci (Hanya Admin)';
+      lockBadge.textContent = '🔒 Cargo Terkunci';
       lockBadge.className = 'badge badge-HIGH';
     } else if (cfg.lastAnnounceLocked === false) {
-      lockBadge.textContent = '🔓 Grup Terbuka';
+      lockBadge.textContent = '🔓 Cargo Terbuka';
       lockBadge.className = 'badge badge-LOW';
     } else {
-      lockBadge.textContent = 'Grup Belum Dicek';
+      lockBadge.textContent = 'Cargo Belum Dicek';
       lockBadge.className = 'badge badge-MEDIUM';
+    }
+  }
+
+  const expLockBadge = document.getElementById('expressLockBadge');
+  if (expLockBadge) {
+    if (cfg.expressLastAnnounceLocked === true) {
+      expLockBadge.textContent = '🔒 Express Terkunci';
+      expLockBadge.className = 'badge badge-HIGH';
+    } else if (cfg.expressLastAnnounceLocked === false) {
+      expLockBadge.textContent = '🔓 Express Terbuka';
+      expLockBadge.className = 'badge badge-LOW';
+    } else {
+      expLockBadge.textContent = 'Express Belum Dicek';
+      expLockBadge.className = 'badge badge-MEDIUM';
     }
   }
 
@@ -1031,7 +1067,7 @@ function renderCargo() {
     if (el) el.textContent = val;
   };
   setText('cargoTodayIncome', fmtRp(stats.todayIncome));
-  setText('cargoTodayShiftsChip', `${stats.todayShifts || 0}/${stats.maxShiftsPerDay || 1} shift`);
+  setText('cargoTodayShiftsChip', `C:${stats.todayCargoShifts || 0} E:${stats.todayExpressShifts || 0}`);
   setText('cargoTodayPotential', `Potensi hari ini: ${fmtRp(stats.potentialDaily)}`);
   setText('cargoWeekIncome', fmtRp(stats.weekIncome));
   setText('cargoTotalShiftsChip', `${stats.totalShifts || 0} shift`);
@@ -1040,26 +1076,40 @@ function renderCargo() {
   setText('cargoPendingIncome', fmtRp(stats.pendingIncome));
   setText('cargoPaidIncome', `Sudah Lunas: ${fmtRp(stats.paidIncome)}`);
 
-  // Preview Balasan
-  setText('cargoTodayRosterLabel', `Hari ini: Kelompok ${stats.activeRosterGroup || 'A'}`);
-  setText('cargoPreviewMeta', `${(stats.activeMemberNames || []).length} orang • ${fmtRp((stats.activeMemberNames || []).length * (cfg.pricePerPerson || 10000))}`);
-  setText('cargoReplyPreview', formatCargoPreview(stats.activeMemberNames || [], cfg));
+  // 2 Preview Balasan (Cargo & Express)
+  const cargoNames = stats.activeMemberNames || [];
+  const expNames = stats.expressMemberNames || [];
+  setText('cargoPreviewMeta', `${cargoNames.length} org • ${fmtRp(cargoNames.length * unitPrice)}`);
+  setText('cargoReplyPreview', formatCargoPreview(cargoNames, cfg));
+  setText('expressPreviewMeta', `${expNames.length} org • ${fmtRp(expNames.length * unitPrice)}`);
+  setText('expressReplyPreview', formatCargoPreview(expNames, cfg));
 
-  // Roster List
-  const roster = cargo.roster || [];
-  setText('cargoRosterCount', String(roster.length));
+  // Roster List (with channel filter)
+  const allRoster = cargo.roster || [];
+  const roster = allRoster.filter((m) => {
+    const ch = m.channel || 'CARGO';
+    if (cargoRosterFilter === 'CARGO') return ch === 'CARGO' || ch === 'BOTH';
+    if (cargoRosterFilter === 'EXPRESS') return ch === 'EXPRESS' || ch === 'BOTH';
+    return true;
+  });
+  setText('cargoRosterCount', String(allRoster.length));
   const rosterBox = document.getElementById('cargoRosterList');
   if (rosterBox) {
     if (roster.length === 0) {
-      rosterBox.innerHTML = '<div class="empty-state">Belum ada nama di roster. Tambahkan nama teman Kelompok A &amp; B di atas.</div>';
+      rosterBox.innerHTML = '<div class="empty-state">Belum ada nama di daftar ini. Tambahkan nama teman Cargo atau Express di atas.</div>';
     } else {
       rosterBox.innerHTML = roster
         .map((m) => {
           const nextGrp = m.group === 'A' ? 'B' : 'A';
+          const ch = m.channel || 'CARGO';
+          const chLabel = ch === 'BOTH' ? 'CARGO+EXP' : ch;
+          const chCls = ch === 'EXPRESS' ? 'badge-HIGH' : ch === 'BOTH' ? 'badge-MEDIUM' : 'badge-LOW';
+          const nextCh = ch === 'CARGO' ? 'EXPRESS' : ch === 'EXPRESS' ? 'BOTH' : 'CARGO';
           return `<div class="cargo-roster-row">
             <div>
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <strong>${esc(m.name)}</strong>
+                <span class="badge ${chCls}">${esc(chLabel)}</span>
                 <span class="badge ${m.group === 'A' ? 'badge-LOW' : m.group === 'B' ? 'badge-MEDIUM' : 'badge-HIGH'}">Klp ${esc(m.group)}</span>
                 ${m.isSelf ? '<span class="badge badge-LOW">Saya</span>' : ''}
                 ${!m.active ? '<span class="badge badge-MEDIUM">Nonaktif</span>' : ''}
@@ -1068,6 +1118,7 @@ function renderCargo() {
             </div>
             <div class="cargo-row-actions">
               <button type="button" class="btn-ghost btn-sm" onclick="toggleCargoMemberActive('${esc(m.id)}', ${!m.active})">${m.active ? 'Off' : 'On'}</button>
+              <button type="button" class="btn-ghost btn-sm" onclick="moveCargoMemberChannel('${esc(m.id)}', '${nextCh}')" title="Ganti list Cargo / Express / Keduanya">⇄ ${nextCh === 'BOTH' ? '2x' : nextCh === 'EXPRESS' ? 'Exp' : 'Crg'}</button>
               <button type="button" class="btn-ghost btn-sm" onclick="moveCargoMemberGroup('${esc(m.id)}', '${nextGrp}')">→ ${nextGrp}</button>
               <button type="button" class="btn-red btn-sm" onclick="deleteCargoMember('${esc(m.id)}')">Hapus</button>
             </div>
@@ -1090,8 +1141,9 @@ function renderCargo() {
       if (el) el.checked = Boolean(v);
     };
     setVal('cargoGroupKeywords', (cfg.groupKeywords || []).join(', '));
+    setVal('expressGroupKeywords', (cfg.expressGroupKeywords || ['JNT EXPRESS FL TONDO']).join(', '));
     setVal('cargoAdminNames', (cfg.adminNames || []).join(', '));
-    setVal('cargoPricePerPerson', cfg.pricePerPerson ?? 10000);
+    setVal('cargoPricePerPerson', cfg.pricePerPerson ?? 7000);
     setVal('cargoMaxShifts', cfg.maxShiftsPerDay ?? 1);
     setVal('cargoMaxNames', cfg.maxNamesPerReply ?? 5);
     setVal('cargoRotationMode', cfg.rotationMode || 'AUTO_WEEKLY');
@@ -1110,21 +1162,27 @@ function renderCargo() {
     cargoConfigHydrated = true;
   }
 
-  // Detected Admins Strip
+  // Detected Admins Strip (Cargo + Express)
   const adminsBox = document.getElementById('cargoDetectedAdminsBox');
   if (adminsBox) {
-    const admins = cfg.knownAdmins || [];
-    if (admins.length === 0) {
+    const cAdmins = cfg.knownAdmins || [];
+    const eAdmins = cfg.expressKnownAdmins || [];
+    if (cAdmins.length === 0 && eAdmins.length === 0) {
       adminsBox.innerHTML = '<span class="muted" style="font-size:12px;">Admin WA terdeteksi otomatis: klik "Cek Status Grup &amp; Admin".</span>';
     } else {
+      const renderGroup = (title, admins) =>
+        admins.length === 0
+          ? ''
+          : `<span class="muted" style="font-size:11.5px; width:100%; margin-top:4px;">${title} (${admins.length}):</span>` +
+            admins
+              .map((a) => {
+                const label = a.name || (a.pn || a.jid || '').split('@')[0];
+                return `<span class="badge badge-LOW" title="${esc(a.pn || a.jid)}">${esc(label)} (${esc(a.role)})</span>`;
+              })
+              .join('');
       adminsBox.innerHTML =
-        `<span class="muted" style="font-size:11.5px; width:100%;">Admin WA terdeteksi (${admins.length}) di ${esc(cfg.lastGroupSubject || 'Grup')}:</span>` +
-        admins
-          .map((a) => {
-            const label = a.name || (a.pn || a.jid || '').split('@')[0];
-            return `<span class="badge badge-LOW" title="${esc(a.pn || a.jid)}">${esc(label)} (${esc(a.role)})</span>`;
-          })
-          .join('');
+        renderGroup(`Admin ${esc(cfg.lastGroupSubject || 'Cargo')}`, cAdmins) +
+        renderGroup(`Admin ${esc(cfg.expressLastGroupSubject || 'Express')}`, eAdmins);
     }
   }
 
@@ -1185,6 +1243,7 @@ function renderCargo() {
             <div style="flex:1; min-width:0;">
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <span class="badge ${badgeCls}">${esc(s.status)}</span>
+                <span class="badge ${s.channel === 'EXPRESS' ? 'badge-HIGH' : 'badge-LOW'}">${esc(s.channel || 'CARGO')}</span>
                 <strong>${esc(s.dateStr)} • Shift ${esc(s.shiftLabel)}</strong>
                 <span class="muted mono" style="font-size:11.5px;">Klp ${esc(s.rosterGroup)}</span>
                 <span class="mono" style="color:#10b981; font-weight:700;">${fmtRp(s.totalAmount)}</span>
@@ -1238,9 +1297,24 @@ async function toggleCargoEnabled() {
     });
     if (appState) appState.cargo = res.cargo;
     renderCargo();
-    showToast(!cur ? 'Auto-List Cargo DIAKTIFKAN!' : 'Auto-List Cargo DIMATIKAN.', 'success');
+    showToast(!cur ? 'Auto-List CARGO DIAKTIFKAN!' : 'Auto-List CARGO DIMATIKAN.', 'success');
   } catch (err) {
     showToast(err.message || 'Gagal ubah status cargo', 'error');
+  }
+}
+
+async function toggleExpressEnabled() {
+  const cur = Boolean(appState?.cargo?.config?.expressEnabled);
+  try {
+    const res = await api('/api/cargo/config', {
+      method: 'POST',
+      body: JSON.stringify({ expressEnabled: !cur }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(!cur ? 'Auto-List EXPRESS DIAKTIFKAN!' : 'Auto-List EXPRESS DIMATIKAN.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status express', 'error');
   }
 }
 
@@ -1262,8 +1336,9 @@ async function checkCargoGroupStatus() {
 async function saveCargoConfig() {
   const payload = {
     groupKeywords: document.getElementById('cargoGroupKeywords').value.split(',').map((s) => s.trim()).filter(Boolean),
+    expressGroupKeywords: document.getElementById('expressGroupKeywords').value.split(',').map((s) => s.trim()).filter(Boolean),
     adminNames: document.getElementById('cargoAdminNames').value.split(',').map((s) => s.trim()).filter(Boolean),
-    pricePerPerson: Number(document.getElementById('cargoPricePerPerson').value || 10000),
+    pricePerPerson: Number(document.getElementById('cargoPricePerPerson').value || 7000),
     maxShiftsPerDay: Number(document.getElementById('cargoMaxShifts').value || 1),
     maxNamesPerReply: Number(document.getElementById('cargoMaxNames').value || 5),
     rotationMode: document.getElementById('cargoRotationMode').value,
@@ -1350,22 +1425,37 @@ async function clearCargoAiKey(id) {
 async function addCargoMember() {
   const name = document.getElementById('cargoMemberName').value.trim();
   if (!name) return;
+  const channel = document.getElementById('cargoMemberChannel')?.value || 'CARGO';
   const group = document.getElementById('cargoMemberGroup').value;
   const notes = document.getElementById('cargoMemberNotes').value.trim();
   const isSelf = document.getElementById('cargoMemberSelf').checked;
   try {
     const res = await api('/api/cargo/roster', {
       method: 'POST',
-      body: JSON.stringify({ name, group, notes, isSelf }),
+      body: JSON.stringify({ name, channel, group, notes, isSelf }),
     });
     if (appState) appState.cargo = res.cargo;
     document.getElementById('cargoMemberName').value = '';
     document.getElementById('cargoMemberNotes').value = '';
     document.getElementById('cargoMemberSelf').checked = false;
     renderCargo();
-    showToast(`${name} ditambahkan ke Kelompok ${group}.`, 'success');
+    showToast(`${name} ditambahkan ke ${channel} (Kelompok ${group}).`, 'success');
   } catch (err) {
     showToast(err.message || 'Gagal tambah anggota', 'error');
+  }
+}
+
+async function moveCargoMemberChannel(id, channel) {
+  try {
+    const res = await api(`/api/cargo/roster/${id}`, {
+      method: 'POST',
+      body: JSON.stringify({ channel }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(`List dipindah ke ${channel}.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal pindah list', 'error');
   }
 }
 
@@ -1432,6 +1522,7 @@ function fillCargoSimPreset(kind) {
 async function runCargoSimulator() {
   const message = document.getElementById('cargoSimInput').value.trim();
   const isAdmin = document.getElementById('cargoSimIsAdmin').checked;
+  const channel = document.getElementById('cargoSimChannel')?.value || 'CARGO';
   const out = document.getElementById('cargoSimResult');
   const btn = document.getElementById('cargoSimRunBtn');
   if (!message) {
@@ -1443,7 +1534,7 @@ async function runCargoSimulator() {
   try {
     const res = await api('/api/cargo/simulate', {
       method: 'POST',
-      body: JSON.stringify({ message, isAdmin }),
+      body: JSON.stringify({ message, isAdmin, channel }),
     });
     const a = res.analysis;
     const badgeCls = a.intent === 'OPEN_LIST' ? 'badge-LOW' : a.intent === 'SUSPICION_QUESTION' ? 'badge-MEDIUM' : 'badge-HIGH';
@@ -1472,12 +1563,13 @@ async function runCargoSimulator() {
 async function addManualCargoShift() {
   const names = document.getElementById('cargoManualShiftNames').value.trim();
   if (!names) return;
+  const channel = document.getElementById('cargoManualShiftChannel')?.value || 'CARGO';
   const shiftLabel = document.getElementById('cargoManualShiftLabel').value;
   const rosterGroup = document.getElementById('cargoManualShiftGroup').value;
   try {
     const res = await api('/api/cargo/shifts', {
       method: 'POST',
-      body: JSON.stringify({ names, shiftLabel, rosterGroup, status: 'TERKONFIRMASI' }),
+      body: JSON.stringify({ names, channel, shiftLabel, rosterGroup, status: 'TERKONFIRMASI' }),
     });
     if (appState) appState.cargo = res.cargo;
     document.getElementById('cargoManualShiftNames').value = '';

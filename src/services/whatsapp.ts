@@ -1112,31 +1112,61 @@ export class WhatsAppService {
         }
       }
 
-      const found = entries.find((g) => cargoStore.isCargoGroup(g.subject || ''));
-      if (!found) {
+      const cargoFound = entries.find((g) => cargoStore.detectChannel(g.subject || '') === 'CARGO');
+      const expressFound = entries.find((g) => cargoStore.detectChannel(g.subject || '') === 'EXPRESS');
+
+      if (!cargoFound && !expressFound) {
         return {
           ok: false,
-          message: `Grup dengan kata kunci "${cargoStore.getConfig().groupKeywords.join(', ')}" belum ditemukan di akun WA ini.`,
+          message: `Grup "${cargoStore.getConfig().groupKeywords.join(', ')}" / "${cargoStore.getConfig().expressGroupKeywords.join(', ')}" belum ditemukan di akun WA ini.`,
         };
       }
 
-      const admins = this.extractAdminsFromMeta(found);
-      const announceLocked = Boolean(found.announce);
-      cargoStore.updateGroupMetaSnapshot({
-        groupJid: found.id,
-        subject: found.subject || 'Grup Cargo',
-        announceLocked,
-        admins,
-      });
+      const parts: string[] = [];
+      let primarySubject: string | undefined;
+      let primaryLocked: boolean | undefined;
+      let primaryAdmins: CargoKnownAdmin[] | undefined;
+
+      if (cargoFound) {
+        const admins = this.extractAdminsFromMeta(cargoFound);
+        const locked = Boolean(cargoFound.announce);
+        cargoStore.updateGroupMetaSnapshot({
+          groupJid: cargoFound.id,
+          subject: cargoFound.subject || 'JNT CARGO',
+          announceLocked: locked,
+          admins,
+          channel: 'CARGO',
+        });
+        parts.push(`Cargo: ${locked ? 'TERKUNCI' : 'TERBUKA'} (${admins.length} admin)`);
+        primarySubject = cargoFound.subject;
+        primaryLocked = locked;
+        primaryAdmins = admins;
+      }
+
+      if (expressFound) {
+        const admins = this.extractAdminsFromMeta(expressFound);
+        const locked = Boolean(expressFound.announce);
+        cargoStore.updateGroupMetaSnapshot({
+          groupJid: expressFound.id,
+          subject: expressFound.subject || 'JNT EXPRESS',
+          announceLocked: locked,
+          admins,
+          channel: 'EXPRESS',
+        });
+        parts.push(`Express: ${locked ? 'TERKUNCI' : 'TERBUKA'} (${admins.length} admin)`);
+        if (!primarySubject) {
+          primarySubject = expressFound.subject;
+          primaryLocked = locked;
+          primaryAdmins = admins;
+        }
+      }
 
       return {
         ok: true,
-        message: announceLocked
-          ? `Grup ditemukan! Status: TERKUNCI (Hanya Admin), ${admins.length} admin terdeteksi.`
-          : `Grup ditemukan! Status: TERBUKA (Semua anggota bisa kirim), ${admins.length} admin terdeteksi.`,
-        groupSubject: found.subject,
-        announceLocked,
-        admins,
+        message: parts.join(' • '),
+        groupSubject: primarySubject,
+        announceLocked: primaryLocked,
+        admins: primaryAdmins,
       };
     } catch (err: any) {
       return { ok: false, message: `Gagal membaca daftar grup: ${err?.message || String(err)}` };

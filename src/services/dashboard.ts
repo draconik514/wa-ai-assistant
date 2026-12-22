@@ -500,6 +500,7 @@ export class DashboardService {
           const member = cargoStore.addMember({
             name,
             group: body?.group || 'A',
+            channel: body?.channel || 'CARGO',
             isSelf: Boolean(body?.isSelf),
             phone: body?.phone,
             notes: body?.notes,
@@ -540,10 +541,17 @@ export class DashboardService {
             this.sendJson(res, 400, { ok: false, error: 'Minimal 1 nama pekerja wajib diisi.' });
             return;
           }
+          const channel = body?.channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
           const pricePerPerson = Number(body?.pricePerPerson ?? cargoStore.getConfig().pricePerPerson);
           const log = cargoStore.addShiftLog({
+            channel,
             dateStr: body?.dateStr || undefined,
-            groupName: String(body?.groupName || cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO'),
+            groupName: String(
+              body?.groupName ||
+                (channel === 'EXPRESS'
+                  ? cargoStore.getConfig().expressGroupKeywords[0] || 'JNT EXPRESS FL TONDO'
+                  : cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO FL GUDANG LAYANA')
+            ),
             shiftLabel: String(body?.shiftLabel || 'Manual'),
             rosterGroup: body?.rosterGroup || 'CUSTOM',
             names,
@@ -592,16 +600,21 @@ export class DashboardService {
             this.sendJson(res, 400, { ok: false, error: 'Teks pesan simulasi wajib diisi.' });
             return;
           }
+          const channel = body?.channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
+          const targetGroupName =
+            channel === 'EXPRESS'
+              ? cargoStore.getConfig().expressGroupKeywords[0] || 'JNT EXPRESS FL TONDO'
+              : cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO FL GUDANG LAYANA';
           const analysis = await cargoAiService.analyzeMessage(text, {
             isAdmin,
             senderName,
-            groupName: cargoStore.getConfig().groupKeywords[0] || 'JNT CARGO FL GUDANG LAYANA',
+            groupName: targetGroupName,
           });
           let previewReply = '';
           let previewProvider = analysis.aiProvider;
           let slotInfo: any = null;
           if (analysis.intent === 'OPEN_LIST' && analysis.shouldReply) {
-            const target = cargoStore.getTargetNamesForToday();
+            const target = cargoStore.getTargetNamesForToday(channel);
             const selection = cargoAiService.selectNamesForList(
               text,
               target.members.map((m) => m.name)
@@ -615,10 +628,11 @@ export class DashboardService {
           }
           this.sendJson(res, 200, {
             ok: true,
+            channel,
             analysis: { ...analysis, aiProvider: previewProvider },
             slotInfo,
             previewReply,
-            targetGroup: cargoStore.getTargetNamesForToday().rosterGroup,
+            targetGroup: cargoStore.getTargetNamesForToday(channel).rosterGroup,
             cargo: cargoStore.getDashboardState(),
           });
           return;

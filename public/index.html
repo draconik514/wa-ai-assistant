@@ -504,18 +504,21 @@
         <section class="panel cargo-hero">
           <div class="cargo-hero-info">
             <div class="cargo-pill-row">
-              <span class="badge badge-MEDIUM" id="cargoEnabledBadge">Auto-List OFF</span>
-              <span class="badge badge-LOW" id="cargoLockBadge">Grup Belum Dicek</span>
+              <span class="badge badge-MEDIUM" id="cargoEnabledBadge">Cargo OFF</span>
+              <span class="badge badge-MEDIUM" id="expressEnabledBadge">Express OFF</span>
+              <span class="badge badge-LOW" id="cargoLockBadge">Cargo Belum Dicek</span>
+              <span class="badge badge-LOW" id="expressLockBadge">Express Belum Dicek</span>
               <span class="badge badge-INFO" id="cargoAntiBadge">Anti-Curiga ON</span>
               <span class="badge badge-HIGH" id="cargoActiveGroupBadge">Aktif: Kelompok A</span>
             </div>
-            <h2 style="margin: 6px 0 4px; font-size: 18px;">Bisnis Cargo — JNT FL Gudang Layana</h2>
+            <h2 style="margin: 6px 0 4px; font-size: 18px;">Bisnis Cargo &amp; Express — JNT FL</h2>
             <p class="muted" style="margin: 0; font-size: 13px;">
-              Bot otomatis memantau list kosong dari <strong>admin grup</strong>, mengecek status kunci (<em>announce-only</em>), simulasi mengetik realistis, dan membalas pertanyaan curiga dengan gaya <strong>Bahasa Palu + Kaili tipis-tipis</strong>.
+              Bot otomatis memantau list kosong dari <strong>admin grup</strong> di <strong>JNT CARGO FL GUDANG LAYANA</strong> &amp; <strong>JNT EXPRESS FL TONDO</strong>, dengan 2 list roster terpisah (tarif default <strong>Rp 7.000/orang</strong>).
             </p>
           </div>
           <div class="cargo-hero-actions">
-            <button type="button" class="btn-green btn-sm" id="cargoToggleBtn" onclick="toggleCargoEnabled()">Aktifkan Auto-List</button>
+            <button type="button" class="btn-green btn-sm" id="cargoToggleBtn" onclick="toggleCargoEnabled()">Aktifkan Cargo</button>
+            <button type="button" class="btn-green btn-sm" id="expressToggleBtn" onclick="toggleExpressEnabled()">Aktifkan Express</button>
             <button type="button" class="btn-indigo btn-sm" id="cargoCheckGroupBtn" onclick="checkCargoGroupStatus()">Cek Status Grup &amp; Admin</button>
           </div>
         </section>
@@ -548,11 +551,20 @@
           <!-- LEFT COLUMN: Roster & Preview -->
           <section class="panel">
             <div class="panel-head">
-              <h2>Roster Kelompok A &amp; B <span class="count-chip" id="cargoRosterCount">0</span></h2>
-              <span class="muted mono" style="font-size: 11.5px;" id="cargoTodayRosterLabel">Hari ini: -</span>
+              <h2>Roster Cargo &amp; Express <span class="count-chip" id="cargoRosterCount">0</span></h2>
+              <div style="display:flex; gap:4px; flex-wrap:wrap;">
+                <button type="button" class="filter-tab is-active" id="rosterFilterALL" onclick="setCargoRosterFilter('ALL')">Semua</button>
+                <button type="button" class="filter-tab" id="rosterFilterCARGO" onclick="setCargoRosterFilter('CARGO')">Cargo</button>
+                <button type="button" class="filter-tab" id="rosterFilterEXPRESS" onclick="setCargoRosterFilter('EXPRESS')">Express</button>
+              </div>
             </div>
             <form class="mini-grid-form" onsubmit="event.preventDefault(); addCargoMember();" style="margin-bottom: 12px;">
               <input id="cargoMemberName" placeholder="Nama teman (misal: Ajid, Ruslan)" required />
+              <select id="cargoMemberChannel">
+                <option value="CARGO">List Cargo (Gudang Layana)</option>
+                <option value="EXPRESS">List Express (FL Tondo)</option>
+                <option value="BOTH">Keduanya (Cargo + Express)</option>
+              </select>
               <select id="cargoMemberGroup">
                 <option value="A">Kelompok A (Sen–Rab)</option>
                 <option value="B">Kelompok B (Kam–Min)</option>
@@ -566,12 +578,21 @@
               <button type="submit" class="btn-primary btn-sm">+ Tambah Nama</button>
             </form>
 
-            <div class="cargo-preview-box">
-              <div class="cargo-preview-head">
-                <strong>Preview Balasan List Hari Ini</strong>
-                <span class="muted mono" id="cargoPreviewMeta">0 orang</span>
+            <div class="form-row" style="margin-bottom: 10px;">
+              <div class="cargo-preview-box">
+                <div class="cargo-preview-head">
+                  <strong>📦 Preview List Cargo</strong>
+                  <span class="muted mono" id="cargoPreviewMeta">0 orang</span>
+                </div>
+                <pre id="cargoReplyPreview" class="cargo-preview-pre">Belum ada anggota aktif Cargo.</pre>
               </div>
-              <pre id="cargoReplyPreview" class="cargo-preview-pre">Belum ada anggota aktif.</pre>
+              <div class="cargo-preview-box" style="border-color: rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.08);">
+                <div class="cargo-preview-head">
+                  <strong>🚚 Preview List Express</strong>
+                  <span class="muted mono" id="expressPreviewMeta">0 orang</span>
+                </div>
+                <pre id="expressReplyPreview" class="cargo-preview-pre">Belum ada anggota aktif Express.</pre>
+              </div>
             </div>
 
             <div id="cargoRosterList" class="scroll-list" style="max-height: 360px; margin-top: 12px;"></div>
@@ -585,8 +606,12 @@
             </div>
             <form id="cargoConfigForm" onsubmit="event.preventDefault(); saveCargoConfig();" class="cargo-form-stack">
               <div class="form-field">
-                <label for="cargoGroupKeywords">Kata Kunci Nama Grup Target (pisahkan koma)</label>
+                <label for="cargoGroupKeywords">Grup Target Cargo (pisahkan koma)</label>
                 <input id="cargoGroupKeywords" placeholder="JNT CARGO FL GUDANG LAYANA" />
+              </div>
+              <div class="form-field">
+                <label for="expressGroupKeywords">Grup Target Express (pisahkan koma)</label>
+                <input id="expressGroupKeywords" placeholder="JNT EXPRESS FL TONDO" />
               </div>
               <div class="form-field">
                 <label for="cargoAdminNames">Whitelist Admin Manual (nama / nomor HP, pisahkan koma)</label>
@@ -725,10 +750,16 @@
             <div>
               <textarea id="cargoSimInput" rows="5" placeholder="Tempel contoh pesan dari admin atau anggota grup di sini..."></textarea>
               <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:8px; flex-wrap:wrap;">
-                <label class="cargo-check-inline">
-                  <input type="checkbox" id="cargoSimIsAdmin" checked />
-                  <span>Simulasikan sebagai pesan ADMIN</span>
-                </label>
+                <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+                  <label class="cargo-check-inline">
+                    <input type="checkbox" id="cargoSimIsAdmin" checked />
+                    <span>Pesan ADMIN</span>
+                  </label>
+                  <select id="cargoSimChannel" style="width:auto; margin:0; padding:5px 8px;">
+                    <option value="CARGO">List Cargo</option>
+                    <option value="EXPRESS">List Express</option>
+                  </select>
+                </div>
                 <button type="button" class="btn-indigo btn-sm" id="cargoSimRunBtn" onclick="runCargoSimulator()">Jalankan Simulasi AI</button>
               </div>
             </div>
@@ -746,6 +777,10 @@
             </div>
             <form class="mini-grid-form" onsubmit="event.preventDefault(); addManualCargoShift();" style="margin-bottom: 12px;">
               <input id="cargoManualShiftNames" placeholder="Nama (pisah koma, mis: Ajid, Ruslan)" required />
+              <select id="cargoManualShiftChannel">
+                <option value="CARGO">Cargo</option>
+                <option value="EXPRESS">Express</option>
+              </select>
               <select id="cargoManualShiftLabel">
                 <option value="Pagi">Shift Pagi</option>
                 <option value="Malam">Shift Malam</option>

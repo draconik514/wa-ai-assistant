@@ -324,6 +324,10 @@ async function handleCargoGroupMessage(data: {
     senderName,
   });
 
+  const channel = cargoStore.detectChannel(inspection.groupSubject || groupName) || 'CARGO';
+  const channelEnabled = channel === 'EXPRESS' ? Boolean(cfg.expressEnabled) : Boolean(cfg.enabled);
+  const channelLabel = channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
+
   // Catat snapshot list terbaru bila pesan berisi daftar bernomor (termasuk dari anggota lain yang lebih cepat)
   trackLatestCargoList(groupJid, messageText);
 
@@ -338,8 +342,8 @@ async function handleCargoGroupMessage(data: {
 
   // 1. Jika ada anggota yang curiga / bertanya "kok cepat banget / bot ya?" -> balas Bahasa Palu + Kaili tipis-tipis
   if (analysis.intent === 'SUSPICION_QUESTION') {
-    if (!cfg.enabled || !cfg.antiSuspicionEnabled) {
-      cargoStore.addActivity('info', 'Deteksi Curiga (Nonaktif)', `Pertanyaan dari ${senderName} dideteksi tapi fitur balasan Palu-Kaili sedang OFF.`, senderName);
+    if (!channelEnabled || !cfg.antiSuspicionEnabled) {
+      cargoStore.addActivity('info', `Deteksi Curiga [${channelLabel}] (Nonaktif)`, `Pertanyaan dari ${senderName} dideteksi tapi fitur balasan Palu-Kaili / Auto-List sedang OFF.`, senderName);
       return;
     }
     if (cfg.respectAnnounceLock && inspection.announceLocked) {
@@ -438,16 +442,16 @@ async function handleCargoGroupMessage(data: {
   const effectiveShiftLabel = isNonAdminListContinuation && activeWin ? activeWin.shiftLabel : analysis.shiftLabel;
 
   // 3. Terdeteksi LIST KOSONG / TERBUKA (dari ADMIN atau lanjutan anggota saat jendela admin masih terbuka)!
-  if (!cfg.enabled) {
+  if (!channelEnabled) {
     if (!isNonAdminListContinuation) {
       cargoStore.addActivity(
         'warn',
-        'List Terbuka Terdeteksi (Bot OFF)',
-        `${analysis.reason} — aktifkan toggle Auto-List di halaman Bisnis Cargo jika ingin otomatis balas.`,
+        `List ${channelLabel} Terbuka (Bot OFF)`,
+        `${analysis.reason} — aktifkan toggle Auto-List ${channelLabel} di halaman Bisnis Cargo jika ingin otomatis balas.`,
         senderName
       );
       await telegramService.sendMessage(
-        `📦 <b>[JNT Cargo] LIST TERBUKA TERDETEKSI!</b>\n⚠️ Status Auto-List sedang <b>OFF</b> (nunggu kamu aktifkan untuk shift ini).\n\n👤 <b>Admin:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel}\n📝 <b>Cuplikan:</b>\n${messageText.slice(0, 350)}`,
+        `📦 <b>[JNT ${channelLabel}] LIST TERBUKA TERDETEKSI!</b>\n⚠️ Status Auto-List ${channelLabel} sedang <b>OFF</b> (nunggu kamu aktifkan untuk shift ini).\n\n👤 <b>Admin:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel}\n📝 <b>Cuplikan:</b>\n${messageText.slice(0, 350)}`,
         'HTML'
       );
     }
@@ -457,11 +461,12 @@ async function handleCargoGroupMessage(data: {
   if (cfg.respectAnnounceLock && inspection.announceLocked) {
     cargoStore.addActivity(
       'warn',
-      'Grup Terkunci (Hanya Admin)',
+      `Grup ${channelLabel} Terkunci`,
       `List terdeteksi dari ${senderName}, tapi grup sedang dikunci admin sehingga bot tidak mengirim pesan.`,
       senderName
     );
     cargoStore.addShiftLog({
+      channel,
       groupName: inspection.groupSubject || groupName,
       shiftLabel: effectiveShiftLabel,
       rosterGroup: (() => {
@@ -481,15 +486,15 @@ async function handleCargoGroupMessage(data: {
     return;
   }
 
-  const canReply = cargoStore.canReplyNow();
+  const canReply = cargoStore.canReplyNow(channel);
   if (!canReply.ok) {
-    cargoStore.addActivity('warn', 'Batas Shift / Cooldown', `${canReply.reason} (list dari ${senderName}).`, senderName);
+    cargoStore.addActivity('warn', `Batas Shift / Cooldown [${channelLabel}]`, `${canReply.reason} (list dari ${senderName}).`, senderName);
     return;
   }
 
-  const target = cargoStore.getTargetNamesForToday();
+  const target = cargoStore.getTargetNamesForToday(channel);
   if (target.members.length === 0) {
-    cargoStore.addActivity('warn', 'Roster Kosong (Skip)', `Belum ada nama aktif yang kamu input di Kelompok ${target.rosterGroup}. Bot tidak mengirim apapun.`, senderName);
+    cargoStore.addActivity('warn', `Roster ${channelLabel} Kosong`, `Belum ada nama aktif untuk ${channelLabel} di dashboard. Bot tidak mengirim apapun.`, senderName);
     return;
   }
 
@@ -527,7 +532,9 @@ async function handleCargoGroupMessage(data: {
     respectAnnounceLock: cfg.respectAnnounceLock,
     resolveTextBeforeSend: (currentText) => {
       // Pastikan bot belum dimatikan & tidak ada anggota lain yg baru saja melengkapi list selama 3-7 dtk mengetik
-      if (!cargoStore.getConfig().enabled) return null;
+      const latestCfg = cargoStore.getConfig();
+      const stillOn = channel === 'EXPRESS' ? latestCfg.expressEnabled : latestCfg.enabled;
+      if (!stillOn) return null;
       const freshSnap = latestCargoListByGroup.get(groupJid);
       const latestText =
         freshSnap && Date.now() - freshSnap.updatedAt < 15 * 60 * 1000 && freshSnap.filledCount > 0
@@ -558,6 +565,7 @@ async function handleCargoGroupMessage(data: {
     // Update snapshot dengan list yang baru kita kirim
     trackLatestCargoList(groupJid, sentReplyText);
     cargoStore.addShiftLog({
+      channel,
       groupName: inspection.groupSubject || groupName,
       shiftLabel: effectiveShiftLabel,
       rosterGroup: target.rosterGroup === 'ALL' ? 'CUSTOM' : target.rosterGroup,
@@ -575,11 +583,12 @@ async function handleCargoGroupMessage(data: {
     // AUTO-OFF setelah berhasil kirim 1 shift agar bot BERHENTI bekerja sampai diaktifkan lagi untuk shift berikutnya
     let autoPausedNote = '';
     if (cfg.autoDisableAfterSend) {
-      cargoStore.updateConfig({ enabled: false });
-      autoPausedNote = '\n⏸️ <i>Auto-List otomatis dimatikan agar tidak mengisi dua kali. Aktifkan lagi di dashboard jika mau isi shift berikutnya.</i>';
+      if (channel === 'EXPRESS') cargoStore.updateConfig({ expressEnabled: false });
+      else cargoStore.updateConfig({ enabled: false });
+      autoPausedNote = `\n⏸️ <i>Auto-List ${channelLabel} otomatis dimatikan agar tidak mengisi dua kali. Aktifkan lagi di dashboard jika mau isi shift berikutnya.</i>`;
       cargoStore.addActivity(
         'info',
-        'Auto-List Dimatikan Otomatis',
+        `Auto-List ${channelLabel} Dimatikan Otomatis`,
         'Berhenti bekerja setelah berhasil mengirim shift ini. Aktifkan kembali di dashboard untuk shift berikutnya.',
         senderName
       );
@@ -587,24 +596,25 @@ async function handleCargoGroupMessage(data: {
 
     cargoStore.addActivity(
       'success',
-      `List Terkirim (${names.length} org)`,
+      `List ${channelLabel} Terkirim (${names.length} org)`,
       `Kelompok ${target.rosterGroup} • Shift ${effectiveShiftLabel} • Potensi Rp ${totalAmount.toLocaleString('id-ID')} • ${analysis.aiProvider}`,
       senderName
     );
     await telegramService.sendMessage(
-      `✅ <b>[Bisnis Cargo] LIST BERHASIL DIKIRIM!</b>\n\n🏢 <b>Grup:</b> ${inspection.groupSubject || groupName}\n👤 <b>Admin/Sumber:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel} (Kelompok ${target.rosterGroup})\n💰 <b>Potensi Cuan:</b> Rp ${totalAmount.toLocaleString('id-ID')} (${names.length} org × Rp ${cfg.pricePerPerson.toLocaleString('id-ID')})\n⏱️ <b>Simulasi Ketik:</b> ${((sendRes.delayMs || 0) / 1000).toFixed(1)} detik\n🤖 <b>AI:</b> ${analysis.aiProvider}\n\n<b>Balasan Terkirim:</b>\n${sentReplyText}${autoPausedNote}`,
+      `✅ <b>[Bisnis ${channelLabel}] LIST BERHASIL DIKIRIM!</b>\n\n🏢 <b>Grup:</b> ${inspection.groupSubject || groupName}\n👤 <b>Admin/Sumber:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel} (Kelompok ${target.rosterGroup})\n💰 <b>Potensi Cuan:</b> Rp ${totalAmount.toLocaleString('id-ID')} (${names.length} org × Rp ${cfg.pricePerPerson.toLocaleString('id-ID')})\n⏱️ <b>Simulasi Ketik:</b> ${((sendRes.delayMs || 0) / 1000).toFixed(1)} detik\n🤖 <b>AI:</b> ${analysis.aiProvider}\n\n<b>Balasan Terkirim:</b>\n${sentReplyText}${autoPausedNote}`,
       'HTML'
     );
   } else if (sendRes.cancelled) {
     cargoStore.addActivity(
       'info',
-      'Kirim Dibatalkan Otomatis',
+      `Kirim ${channelLabel} Dibatalkan`,
       sendRes.error || 'List sudah penuh saat bot mengetik.',
       senderName
     );
   } else {
     const names = selection.selectedNames;
     cargoStore.addShiftLog({
+      channel,
       groupName: inspection.groupSubject || groupName,
       shiftLabel: effectiveShiftLabel,
       rosterGroup: target.rosterGroup === 'ALL' ? 'CUSTOM' : target.rosterGroup,

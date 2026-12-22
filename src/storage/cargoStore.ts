@@ -3,6 +3,8 @@ import path from 'path';
 import crypto from 'crypto';
 
 export type CargoRosterGroup = 'A' | 'B' | 'CADANGAN';
+export type CargoChannel = 'CARGO' | 'EXPRESS';
+export type CargoMemberChannel = 'CARGO' | 'EXPRESS' | 'BOTH';
 export type CargoRotationMode = 'MANUAL' | 'AUTO_WEEKLY' | 'ALTERNATE';
 export type CargoShiftStatus =
   | 'TERKIRIM'
@@ -30,6 +32,7 @@ export interface CargoMember {
   id: string;
   name: string;
   group: CargoRosterGroup;
+  channel: CargoMemberChannel;
   isSelf?: boolean;
   active: boolean;
   phone?: string;
@@ -48,6 +51,7 @@ export interface CargoShiftLog {
   id: string;
   dateStr: string; // YYYY-MM-DD in Asia/Makassar
   timestamp: string;
+  channel?: CargoChannel;
   groupName: string;
   shiftLabel: string;
   rosterGroup: CargoRosterGroup | 'CUSTOM';
@@ -73,8 +77,10 @@ export interface CargoActivityLog {
 
 export interface CargoConfig {
   enabled: boolean;
+  expressEnabled: boolean;
   antiSuspicionEnabled: boolean;
   groupKeywords: string[];
+  expressGroupKeywords: string[];
   adminNames: string[];
   adminOnlyStrict: boolean;
   respectAnnounceLock: boolean;
@@ -96,9 +102,15 @@ export interface CargoConfig {
   lastGroupCheckAt: string | null;
   lastGroupJid: string | null;
   lastGroupSubject: string | null;
+  expressLastAnnounceLocked: boolean | null;
+  expressLastGroupCheckAt: string | null;
+  expressLastGroupJid: string | null;
+  expressLastGroupSubject: string | null;
   lastReplyAt: string | null;
+  expressLastReplyAt: string | null;
   lastAntiSuspicionAt: string | null;
   knownAdmins: CargoKnownAdmin[];
+  expressKnownAdmins: CargoKnownAdmin[];
 }
 
 export interface CargoData {
@@ -207,12 +219,14 @@ function createDefaultData(): CargoData {
   return {
     config: {
       enabled: false, // Aman secara default sampai user siap & sudah cek grup/roster
+      expressEnabled: false,
       antiSuspicionEnabled: true,
       groupKeywords: ['JNT CARGO FL GUDANG LAYANA'],
+      expressGroupKeywords: ['JNT EXPRESS FL TONDO'],
       adminNames: [],
       adminOnlyStrict: true,
       respectAnnounceLock: true,
-      pricePerPerson: 10000,
+      pricePerPerson: 7000,
       maxShiftsPerDay: 1,
       maxNamesPerReply: 5,
       activeRosterGroup: 'A',
@@ -230,17 +244,23 @@ function createDefaultData(): CargoData {
       lastGroupCheckAt: null,
       lastGroupJid: null,
       lastGroupSubject: null,
+      expressLastAnnounceLocked: null,
+      expressLastGroupCheckAt: null,
+      expressLastGroupJid: null,
+      expressLastGroupSubject: null,
       lastReplyAt: null,
+      expressLastReplyAt: null,
       lastAntiSuspicionAt: null,
       knownAdmins: [],
+      expressKnownAdmins: [],
     },
     aiAccounts: createDefaultAiAccounts(),
     roster: [
-      { id: 'c_ex_1', name: 'Ajid', group: 'A', active: true, notes: 'Adik (contoh - bisa diedit/hapus)', createdAt: now },
-      { id: 'c_ex_2', name: 'Ruslan', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_3', name: 'Ruslin', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_4', name: 'Abe', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_5', name: 'Radit', group: 'A', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_1', name: 'Ajid', group: 'A', channel: 'CARGO', active: true, notes: 'Adik (contoh - bisa diedit/hapus)', createdAt: now },
+      { id: 'c_ex_2', name: 'Ruslan', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_3', name: 'Ruslin', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_4', name: 'Abe', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+      { id: 'c_ex_5', name: 'Radit', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
     ],
     shiftLogs: [],
     activityLogs: [],
@@ -283,17 +303,28 @@ export class CargoStore {
             Array.isArray(raw.config?.groupKeywords) && raw.config.groupKeywords.length > 0
               ? raw.config.groupKeywords
               : def.config.groupKeywords,
+          expressGroupKeywords:
+            Array.isArray(raw.config?.expressGroupKeywords) && raw.config.expressGroupKeywords.length > 0
+              ? raw.config.expressGroupKeywords
+              : def.config.expressGroupKeywords,
           adminNames: Array.isArray(raw.config?.adminNames) ? raw.config.adminNames : [],
           knownAdmins: Array.isArray(raw.config?.knownAdmins) ? raw.config.knownAdmins : [],
+          expressKnownAdmins: Array.isArray(raw.config?.expressKnownAdmins) ? raw.config.expressKnownAdmins : [],
         },
         aiAccounts: def.aiAccounts.map((slot) => {
           const saved = raw.aiAccounts?.find((a) => a.id === slot.id);
           return saved ? { ...slot, ...saved } : slot;
         }),
-        roster: Array.isArray(raw.roster) ? raw.roster : def.roster,
+        roster: Array.isArray(raw.roster)
+          ? raw.roster.map((m: any) => ({
+              ...m,
+              channel: ['CARGO', 'EXPRESS', 'BOTH'].includes(m?.channel) ? m.channel : 'CARGO',
+            }))
+          : def.roster,
         shiftLogs: Array.isArray(raw.shiftLogs)
           ? raw.shiftLogs.map((s: any) => ({
               ...s,
+              channel: s?.channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO',
               dateStr:
                 typeof s?.dateStr === 'string' && s.dateStr.trim()
                   ? s.dateStr
@@ -328,12 +359,17 @@ export class CargoStore {
   public updateConfig(patch: Partial<CargoConfig>): CargoConfig {
     const c = this.data.config;
     if (typeof patch.enabled === 'boolean') c.enabled = patch.enabled;
+    if (typeof patch.expressEnabled === 'boolean') c.expressEnabled = patch.expressEnabled;
     if (typeof patch.antiSuspicionEnabled === 'boolean') c.antiSuspicionEnabled = patch.antiSuspicionEnabled;
     if (typeof patch.adminOnlyStrict === 'boolean') c.adminOnlyStrict = patch.adminOnlyStrict;
     if (typeof patch.respectAnnounceLock === 'boolean') c.respectAnnounceLock = patch.respectAnnounceLock;
     if (Array.isArray(patch.groupKeywords)) {
       const cleaned = patch.groupKeywords.map((s) => String(s).trim()).filter(Boolean);
       c.groupKeywords = cleaned.length > 0 ? cleaned : ['JNT CARGO FL GUDANG LAYANA'];
+    }
+    if (Array.isArray(patch.expressGroupKeywords)) {
+      const cleaned = patch.expressGroupKeywords.map((s) => String(s).trim()).filter(Boolean);
+      c.expressGroupKeywords = cleaned.length > 0 ? cleaned : ['JNT EXPRESS FL TONDO'];
     }
     if (Array.isArray(patch.adminNames)) {
       c.adminNames = patch.adminNames.map((s) => String(s).trim()).filter(Boolean);
@@ -384,13 +420,24 @@ export class CargoStore {
     return c;
   }
 
-  public isCargoGroup(groupName: string): boolean {
-    if (!groupName) return false;
+  public detectChannel(groupName: string): CargoChannel | null {
+    if (!groupName) return null;
     const low = groupName.trim().toLowerCase();
-    return this.data.config.groupKeywords.some((kw) => {
+    const isExpress = (this.data.config.expressGroupKeywords || []).some((kw) => {
       const k = kw.trim().toLowerCase();
       return k.length > 0 && low.includes(k);
     });
+    if (isExpress) return 'EXPRESS';
+    const isCargo = (this.data.config.groupKeywords || []).some((kw) => {
+      const k = kw.trim().toLowerCase();
+      return k.length > 0 && low.includes(k);
+    });
+    if (isCargo) return 'CARGO';
+    return null;
+  }
+
+  public isCargoGroup(groupName: string): boolean {
+    return this.detectChannel(groupName) !== null;
   }
 
   public updateGroupMetaSnapshot(info: {
@@ -398,12 +445,22 @@ export class CargoStore {
     subject: string;
     announceLocked: boolean;
     admins: CargoKnownAdmin[];
+    channel?: CargoChannel;
   }) {
-    this.data.config.lastGroupJid = info.groupJid;
-    this.data.config.lastGroupSubject = info.subject;
-    this.data.config.lastAnnounceLocked = info.announceLocked;
-    this.data.config.lastGroupCheckAt = new Date().toISOString();
-    this.data.config.knownAdmins = info.admins;
+    const ch = info.channel || this.detectChannel(info.subject) || 'CARGO';
+    if (ch === 'EXPRESS') {
+      this.data.config.expressLastGroupJid = info.groupJid;
+      this.data.config.expressLastGroupSubject = info.subject;
+      this.data.config.expressLastAnnounceLocked = info.announceLocked;
+      this.data.config.expressLastGroupCheckAt = new Date().toISOString();
+      this.data.config.expressKnownAdmins = info.admins;
+    } else {
+      this.data.config.lastGroupJid = info.groupJid;
+      this.data.config.lastGroupSubject = info.subject;
+      this.data.config.lastAnnounceLocked = info.announceLocked;
+      this.data.config.lastGroupCheckAt = new Date().toISOString();
+      this.data.config.knownAdmins = info.admins;
+    }
     this.save();
   }
 
@@ -504,6 +561,7 @@ export class CargoStore {
   public addMember(input: {
     name: string;
     group: CargoRosterGroup;
+    channel?: CargoMemberChannel;
     isSelf?: boolean;
     phone?: string;
     notes?: string;
@@ -513,6 +571,7 @@ export class CargoStore {
       id: 'cm_' + crypto.randomBytes(4).toString('hex'),
       name: input.name.trim(),
       group: ['A', 'B', 'CADANGAN'].includes(input.group) ? input.group : 'A',
+      channel: input.channel && ['CARGO', 'EXPRESS', 'BOTH'].includes(input.channel) ? input.channel : 'CARGO',
       isSelf: Boolean(input.isSelf),
       active: input.active !== false,
       phone: input.phone?.trim() || undefined,
@@ -529,6 +588,7 @@ export class CargoStore {
     if (!m) return null;
     if (typeof patch.name === 'string' && patch.name.trim()) m.name = patch.name.trim();
     if (patch.group && ['A', 'B', 'CADANGAN'].includes(patch.group)) m.group = patch.group;
+    if (patch.channel && ['CARGO', 'EXPRESS', 'BOTH'].includes(patch.channel)) m.channel = patch.channel;
     if (typeof patch.isSelf === 'boolean') m.isSelf = patch.isSelf;
     if (typeof patch.active === 'boolean') m.active = patch.active;
     if (typeof patch.phone === 'string') m.phone = patch.phone.trim() || undefined;
@@ -578,18 +638,25 @@ export class CargoStore {
     return hasA ? 'A' : hasB ? 'B' : 'ALL';
   }
 
-  public getTargetNamesForToday(): {
+  public getTargetNamesForToday(channel: CargoChannel = 'CARGO'): {
     rosterGroup: 'A' | 'B' | 'ALL';
+    channel: CargoChannel;
     members: CargoMember[];
   } {
     const group = this.resolveActiveGroupForToday();
-    const activeMembers = this.data.roster.filter((m) => m.active);
+    const activeMembers = this.data.roster.filter((m) => {
+      if (!m.active) return false;
+      const mc = m.channel || 'CARGO';
+      return mc === 'BOTH' || mc === channel;
+    });
     const filtered =
       group === 'ALL'
         ? activeMembers
         : activeMembers.filter((m) => m.group === group);
-    const finalList = filtered.slice(0, this.data.config.maxNamesPerReply);
-    return { rosterGroup: group, members: finalList };
+    // Khusus Express: jika di kelompok rotasi hari ini kosong, ambil semua yang aktif untuk Express
+    const pool = filtered.length > 0 || channel === 'CARGO' ? filtered : activeMembers;
+    const finalList = pool.slice(0, this.data.config.maxNamesPerReply);
+    return { rosterGroup: group, channel, members: finalList };
   }
 
   // --- SHIFT & DEDUP ---
@@ -609,31 +676,32 @@ export class CargoStore {
     }
   }
 
-  public getShiftsCountToday(): number {
+  public getShiftsCountToday(channel?: CargoChannel): number {
     const today = getTodayMakassar();
-    return this.data.shiftLogs.filter(
-      (s) =>
-        s.dateStr === today &&
-        (s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI' || s.status === 'LUNAS')
-    ).length;
+    return this.data.shiftLogs.filter((s) => {
+      if (s.dateStr !== today) return false;
+      if (channel && (s.channel || 'CARGO') !== channel) return false;
+      return s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI' || s.status === 'LUNAS';
+    }).length;
   }
 
-  public canReplyNow(): { ok: boolean; reason?: string } {
+  public canReplyNow(channel: CargoChannel = 'CARGO'): { ok: boolean; reason?: string } {
     const cfg = this.data.config;
-    const todayCount = this.getShiftsCountToday();
+    const todayCount = this.getShiftsCountToday(channel);
     if (todayCount >= cfg.maxShiftsPerDay) {
       return {
         ok: false,
-        reason: `Batas ${cfg.maxShiftsPerDay} shift/hari sudah tercapai (${todayCount}/${cfg.maxShiftsPerDay})`,
+        reason: `Batas ${cfg.maxShiftsPerDay} shift/hari untuk ${channel} sudah tercapai (${todayCount}/${cfg.maxShiftsPerDay})`,
       };
     }
 
-    if (cfg.lastReplyAt) {
-      const elapsedMin = (Date.now() - new Date(cfg.lastReplyAt).getTime()) / 60000;
+    const lastAt = channel === 'EXPRESS' ? cfg.expressLastReplyAt : cfg.lastReplyAt;
+    if (lastAt) {
+      const elapsedMin = (Date.now() - new Date(lastAt).getTime()) / 60000;
       if (elapsedMin < cfg.cooldownMinutes) {
         return {
           ok: false,
-          reason: `Cooldown aktif (${Math.ceil(cfg.cooldownMinutes - elapsedMin)} menit lagi)`,
+          reason: `Cooldown ${channel} aktif (${Math.ceil(cfg.cooldownMinutes - elapsedMin)} menit lagi)`,
         };
       }
     }
@@ -668,7 +736,11 @@ export class CargoStore {
       this.data.shiftLogs = this.data.shiftLogs.slice(0, 500);
     }
     if (log.status === 'TERKIRIM') {
-      this.data.config.lastReplyAt = log.timestamp;
+      if ((log.channel || 'CARGO') === 'EXPRESS') {
+        this.data.config.expressLastReplyAt = log.timestamp;
+      } else {
+        this.data.config.lastReplyAt = log.timestamp;
+      }
     }
     this.save();
     return log;
@@ -766,8 +838,12 @@ export class CargoStore {
       else pendingIncome += amt;
     }
 
-    const activeRoster = this.getTargetNamesForToday();
-    const potentialDaily = activeRoster.members.length * this.data.config.pricePerPerson;
+    const activeCargo = this.getTargetNamesForToday('CARGO');
+    const activeExpress = this.getTargetNamesForToday('EXPRESS');
+    const todayCargoShifts = this.getShiftsCountToday('CARGO');
+    const todayExpressShifts = this.getShiftsCountToday('EXPRESS');
+    const potentialDaily =
+      (activeCargo.members.length + activeExpress.members.length) * this.data.config.pricePerPerson;
     const potentialMonthly = potentialDaily * 30;
 
     return {
@@ -779,10 +855,14 @@ export class CargoStore {
       pendingIncome,
       totalShifts,
       todayShifts,
+      todayCargoShifts,
+      todayExpressShifts,
       maxShiftsPerDay: this.data.config.maxShiftsPerDay,
-      activeRosterGroup: activeRoster.rosterGroup,
-      activeMemberCount: activeRoster.members.length,
-      activeMemberNames: activeRoster.members.map((m) => m.name),
+      activeRosterGroup: activeCargo.rosterGroup,
+      activeMemberCount: activeCargo.members.length,
+      activeMemberNames: activeCargo.members.map((m) => m.name),
+      expressMemberCount: activeExpress.members.length,
+      expressMemberNames: activeExpress.members.map((m) => m.name),
       potentialDaily,
       potentialMonthly,
     };
