@@ -1215,8 +1215,8 @@ export class WhatsAppService {
       }
     }
 
-    const minSec = Math.max(1, opts?.typingMinSec ?? 3);
-    const maxSec = Math.max(minSec, opts?.typingMaxSec ?? 7);
+    const minSec = Math.max(1, opts?.typingMinSec ?? 2);
+    const maxSec = Math.max(minSec, opts?.typingMaxSec ?? 5);
     const delayMs = Math.round((minSec + Math.random() * (maxSec - minSec)) * 1000);
 
     try {

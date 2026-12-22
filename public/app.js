@@ -1150,8 +1150,8 @@ function renderCargo() {
     setVal('cargoActiveGroupSelect', cfg.activeRosterGroup || 'A');
     setVal('cargoReplyFormat', cfg.replyFormat || 'COPY_LIST');
     setVal('cargoReplyPrefix', cfg.replyPrefix || '');
-    setVal('cargoTypingMin', cfg.typingDelayMinSec ?? 3);
-    setVal('cargoTypingMax', cfg.typingDelayMaxSec ?? 7);
+    setVal('cargoTypingMin', cfg.typingDelayMinSec ?? 2);
+    setVal('cargoTypingMax', cfg.typingDelayMaxSec ?? 5);
     setVal('cargoCooldown', cfg.cooldownMinutes ?? 60);
     setChk('cargoAdminOnlyStrict', cfg.adminOnlyStrict !== false);
     setChk('cargoRespectLock', cfg.respectAnnounceLock !== false);
@@ -1345,8 +1345,8 @@ async function saveCargoConfig() {
     activeRosterGroup: document.getElementById('cargoActiveGroupSelect').value,
     replyFormat: document.getElementById('cargoReplyFormat').value,
     replyPrefix: document.getElementById('cargoReplyPrefix').value,
-    typingDelayMinSec: Number(document.getElementById('cargoTypingMin').value || 3),
-    typingDelayMaxSec: Number(document.getElementById('cargoTypingMax').value || 7),
+    typingDelayMinSec: Number(document.getElementById('cargoTypingMin').value || 2),
+    typingDelayMaxSec: Number(document.getElementById('cargoTypingMax').value || 5),
     cooldownMinutes: Number(document.getElementById('cargoCooldown').value || 60),
     adminOnlyStrict: document.getElementById('cargoAdminOnlyStrict').checked,
     respectAnnounceLock: document.getElementById('cargoRespectLock').checked,
