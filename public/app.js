@@ -1559,7 +1559,7 @@ async function runCargoSimulator() {
         <span class="muted mono" style="font-size:11.5px;">${esc(a.aiProvider)} • conf ${Math.round((a.confidence || 0) * 100)}%</span>
       </div>
       <div style="font-size:12.5px; line-height:1.5;">${esc(a.reason)}</div>
-      ${res.slotInfo ? `<div class="muted mono" style="font-size:11.5px;">Slot: ${esc(res.slotInfo.filledCount)} terisi / butuh ${esc(res.slotInfo.neededCount ?? '?')} • Sisa: ${esc(res.slotInfo.remainingSlots ?? '?')} • Diisi: ${esc(res.slotInfo.selectedNames?.length || 0)} org (${esc(res.slotInfo.cappedReason)})</div>` : ''}
+      ${res.slotInfo ? `<div class="muted mono" style="font-size:11.5px;">Slot: ${esc(res.slotInfo.filledCount)} terisi / butuh ${esc(res.slotInfo.neededCount ?? '?')} • Sisa: ${esc(res.slotInfo.remainingSlots ?? '?')} • Diisi: ${esc(res.slotInfo.selectedNames?.length || 0)} org${res.slotInfo.alreadyListedNames?.length ? ` • Sudah ada: ${esc(res.slotInfo.alreadyListedNames.join(', '))}` : ''} (${esc(res.slotInfo.cappedReason)})</div>` : ''}
       <div class="cargo-preview-box">
         <div class="cargo-preview-head"><strong>${res.previewReply ? 'Balasan yang Akan Dikirim Bot:' : 'Bot TIDAK Akan Membalas'}</strong></div>
         <pre class="cargo-preview-pre">${esc(res.previewReply || '(Diam / Tidak mengirim pesan ke grup)')}</pre>
