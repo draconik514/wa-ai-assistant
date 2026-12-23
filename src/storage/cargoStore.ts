@@ -220,7 +220,7 @@ function createDefaultData(): CargoData {
     config: {
       enabled: false, // Aman secara default sampai user siap & sudah cek grup/roster
       expressEnabled: false,
-      antiSuspicionEnabled: true,
+      antiSuspicionEnabled: false,
       groupKeywords: ['JNT CARGO FL GUDANG LAYANA'],
       expressGroupKeywords: ['JNT EXPRESS FL TONDO'],
       adminNames: [],

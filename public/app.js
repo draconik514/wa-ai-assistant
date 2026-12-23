@@ -1318,6 +1318,20 @@ async function toggleExpressEnabled() {
   }
 }
 
+async function quickToggleCargoFlag(key, value, label) {
+  try {
+    const res = await api('/api/cargo/config', {
+      method: 'POST',
+      body: JSON.stringify({ [key]: Boolean(value) }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(`${label} ${value ? 'DIAKTIFKAN' : 'DIMATIKAN'} & tersimpan!`, 'success');
+  } catch (err) {
+    showToast(err.message || `Gagal menyimpan ${label}`, 'error');
+  }
+}
+
 async function checkCargoGroupStatus() {
   const btn = document.getElementById('cargoCheckGroupBtn');
   if (btn) btn.disabled = true;

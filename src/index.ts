@@ -361,6 +361,12 @@ async function handleCargoGroupMessage(data: {
       typingMinSec: Math.max(2, cfg.typingDelayMinSec),
       typingMaxSec: Math.max(4, cfg.typingDelayMaxSec),
       respectAnnounceLock: cfg.respectAnnounceLock,
+      resolveTextBeforeSend: (currentText) => {
+        const latest = cargoStore.getConfig();
+        const stillOn = channel === 'EXPRESS' ? latest.expressEnabled : latest.enabled;
+        if (!stillOn || !latest.antiSuspicionEnabled) return null;
+        return currentText;
+      },
     });
 
     if (sendRes.ok) {
@@ -396,6 +402,7 @@ async function handleCargoGroupMessage(data: {
     !isAdminEffective &&
     isWindowOpen &&
     msgStruct.filledLines >= 1 &&
+    (msgStruct.neededCount !== null || msgStruct.emptyLines >= 1) &&
     (msgStruct.remainingSlots === null || msgStruct.remainingSlots > 0) &&
     (msgStruct.hasListKeywords || msgStruct.totalNumberedLines >= 2);
 

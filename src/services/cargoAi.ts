@@ -224,12 +224,13 @@ class CargoAiService {
     else if (low.includes('menyusul')) shiftLabel = 'Menyusul';
 
     const hasListKeywords =
-      /(dibutuhkan|daftar nama|list\s*(?:nama|kerja|besok|cargo|express|shift|kosong)|yg mau masuk|yang mau masuk|absen|isi list|reply|jam menyusul|bongkar|loading)/i.test(
+      /(dibutuhkan\s*\d|butuh\s*\d|slot\s*\d|daftar nama|list\s*(?:nama|kerja|besok|cargo|express|shift|kosong)|isi\s*list|list\s*kosong)/i.test(
         text
       );
 
+    // Wajib ada bukti nyata berupa slot kosong bernomor (>=2) ATAU kuota "dibutuhkan X orang"
     const hasSuspicionKeywords =
-      /(cepat\s*(?:banget|bgt|skali|sekali|nya|bet)|kok\s*cepat|pakai\s*(?:bot|ai|aplikasi|skrip|script)|bot\s*(?:ya|kah|ni|ini|ka)|ai\s*(?:ya|kah|ini)|joki|otomatis|auto\s*(?:reply|list)|tangan\s*(?:dewa|robot)|copy\s*paste|copas)/i.test(
+      /(pakai\s*(?:bot|ai|aplikasi|skrip|script)|bot\s*(?:ya|kah|ni|ini|ka)\b|\bai\s*(?:ya|kah|ini)\b|auto\s*(?:reply|list)|tangan\s*(?:dewa|robot))/i.test(
         text
       );
 
@@ -285,16 +286,22 @@ class CargoAiService {
       };
     }
 
-    // 2. Pesan dari ADMIN — jika tidak ada kata kunci list dan tidak ada baris bernomor, skip hemat token
-    if (!struct.hasListKeywords && struct.totalNumberedLines < 2) {
+    // 2. Pesan dari ADMIN — WAJIB ada bukti list nyata:
+    //    (a) minimal 2 baris bernomor kosong (1. \n2. \n...), ATAU
+    //    (b) angka kuota "dibutuhkan X orang" / "butuh X orang" yang belum penuh.
+    const hasStrongListStructure =
+      struct.emptyLines >= 2 ||
+      (struct.neededCount !== null && struct.filledLines < struct.neededCount);
+
+    if (!hasStrongListStructure) {
       return {
         intent: 'NORMAL_CHAT',
         shiftLabel: struct.shiftLabel,
         neededCount: struct.neededCount,
         emptySlots: struct.emptyLines || null,
         filledSlots: struct.filledLines || null,
-        confidence: 0.95,
-        reason: 'Pesan admin bukan pengumuman/list kerja.',
+        confidence: 0.96,
+        reason: 'Bukan format list terbuka (tidak ada kuota "dibutuhkan X orang" atau baris nomor kosong).',
         shouldReply: false,
         aiProvider: 'HEURISTIC',
       };
@@ -390,7 +397,7 @@ Balas HANYA dalam JSON valid tanpa markdown:
           reason: isActuallyFull
             ? `Override keamanan: list terdeteksi sudah penuh (${struct.filledLines}/${struct.neededCount}).`
             : reason,
-          shouldReply: finalIntent === 'OPEN_LIST' && confidence >= 0.65,
+          shouldReply: finalIntent === 'OPEN_LIST' && hasStrongListStructure && confidence >= 0.8,
           aiProvider: providerLabel,
         };
       } catch (parseErr) {
@@ -398,12 +405,10 @@ Balas HANYA dalam JSON valid tanpa markdown:
       }
     }
 
-    // 5. Fallback heuristic jika semua AI sedang tidak tersedia
+    // 5. Fallback heuristic jika semua AI sedang tidak tersedia (ketat: hanya kalau jelas list kosong/kuota)
     const clearlyOpen =
-      struct.hasListKeywords &&
-      (struct.emptyLines >= 2 ||
-        (struct.neededCount !== null && struct.filledLines < struct.neededCount) ||
-        /(reply|silahkan|silakan|yg mau|yang mau|list kosong|isi nama|kirim nama)/i.test(messageText));
+      hasStrongListStructure &&
+      (struct.emptyLines >= 2 || (struct.neededCount !== null && struct.filledLines < struct.neededCount && struct.hasListKeywords));
 
     return {
       intent: clearlyOpen ? 'OPEN_LIST' : 'NORMAL_CHAT',
@@ -411,10 +416,10 @@ Balas HANYA dalam JSON valid tanpa markdown:
       neededCount: struct.neededCount,
       emptySlots: struct.emptyLines || null,
       filledSlots: struct.filledLines || null,
-      confidence: clearlyOpen ? 0.75 : 0.5,
+      confidence: clearlyOpen ? 0.8 : 0.4,
       reason: clearlyOpen
-        ? 'Heuristic: pesan admin berisi pengumuman/slot list kosong yang masih terbuka.'
-        : 'Heuristic: pesan tidak cukup jelas sebagai list kosong terbuka.',
+        ? 'Heuristic ketat: pesan admin memiliki slot list kosong / kuota yang masih terbuka.'
+        : 'Heuristic ketat: tidak cukup bukti sebagai list terbuka.',
       shouldReply: clearlyOpen,
       aiProvider: providerLabel,
     };

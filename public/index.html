@@ -688,23 +688,23 @@
 
               <div class="cargo-toggle-grid">
                 <label class="cargo-switch-card">
-                  <input type="checkbox" id="cargoAdminOnlyStrict" />
+                  <input type="checkbox" id="cargoAdminOnlyStrict" onchange="quickToggleCargoFlag('adminOnlyStrict', this.checked, 'Strict Admin-Only')" />
                   <span><strong>Strict Admin-Only</strong><br /><small class="muted">Hanya balas pesan dari admin grup</small></span>
                 </label>
                 <label class="cargo-switch-card">
-                  <input type="checkbox" id="cargoRespectLock" />
+                  <input type="checkbox" id="cargoRespectLock" onchange="quickToggleCargoFlag('respectAnnounceLock', this.checked, 'Anti-Lock Grup')" />
                   <span><strong>Anti-Lock Grup</strong><br /><small class="muted">Jangan kirim jika grup hanya admin</small></span>
                 </label>
                 <label class="cargo-switch-card">
-                  <input type="checkbox" id="cargoAntiSuspicion" />
+                  <input type="checkbox" id="cargoAntiSuspicion" onchange="quickToggleCargoFlag('antiSuspicionEnabled', this.checked, 'Balas Palu-Kaili')" />
                   <span><strong>Balas Palu-Kaili</strong><br /><small class="muted">Jawab santai jika ada yang curiga</small></span>
                 </label>
                 <label class="cargo-switch-card">
-                  <input type="checkbox" id="cargoNeverTakeAll" />
+                  <input type="checkbox" id="cargoNeverTakeAll" onchange="quickToggleCargoFlag('neverTakeAllSlots', this.checked, 'Sisakan 1 Slot')" />
                   <span><strong>Sisakan 1 Slot</strong><br /><small class="muted">Jangan borong semua jika list masih 0 terisi</small></span>
                 </label>
                 <label class="cargo-switch-card">
-                  <input type="checkbox" id="cargoAutoDisableAfterSend" />
+                  <input type="checkbox" id="cargoAutoDisableAfterSend" onchange="quickToggleCargoFlag('autoDisableAfterSend', this.checked, 'Auto-OFF Setelah Kirim')" />
                   <span><strong>Auto-OFF Setelah Kirim</strong><br /><small class="muted">Berhenti otomatis setelah 1 shift terkirim sampai di-ON lagi</small></span>
                 </label>
               </div>
