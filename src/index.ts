@@ -274,6 +274,8 @@ const latestCargoListByGroup = new Map<string, { text: string; updatedAt: number
 // Jendela aktif saat admin baru membuka list (maks 15 menit). Begitu bot berhasil kirim,
 // jendela ini langsung ditutup agar bot tidak pernah mengisi list dua kali.
 const activeAdminListWindowByGroup = new Map<string, { openedAt: number; shiftLabel: string; adminName: string }>();
+// Kunci in-flight per grup agar 2 pesan yang masuk bersamaan tidak pernah mengirim list dobel!
+const inFlightCargoSendByGroup = new Set<string>();
 
 function trackLatestCargoList(groupJid: string, messageText: string) {
   const struct = cargoAiService.parseListStructure(messageText);
@@ -308,9 +310,9 @@ async function handleCargoGroupMessage(data: {
 
   if (!groupJid) return;
 
-  // Abaikan pesan lama (> 10 menit) agar saat bot baru connect tidak balas list kadaluarsa
-  if (Date.now() - timestamp.getTime() > 10 * 60 * 1000) {
-    cargoStore.addActivity('info', 'Pesan Lama Dilewati', `Pesan dari ${senderName} lebih dari 10 menit lalu.`, senderName);
+  // Abaikan pesan lama (> 2 menit) agar saat bot baru connect / WA replay tidak balas list lama!
+  if (Date.now() - timestamp.getTime() > 2 * 60 * 1000) {
+    cargoStore.addActivity('info', 'Pesan Lama Dilewati', `Pesan dari ${senderName} lebih dari 2 menit lalu.`, senderName);
     return;
   }
 
@@ -507,12 +509,36 @@ async function handleCargoGroupMessage(data: {
 
   const allNames = target.members.map((m) => m.name);
 
-  // Gunakan snapshot list terbaru jika ada anggota lain yang baru saja menyalin & mengisi lebih dulu
+  // Gunakan snapshot list terbaru HANYA jika berasal dari jendela admin aktif yang sama
+  // dan konteksnya cocok (jangan pernah tarik list lama yang sudah terkirim!).
   const snap = latestCargoListByGroup.get(groupJid);
-  const sourceListText =
-    snap && Date.now() - snap.updatedAt < 15 * 60 * 1000 && snap.filledCount > 0
-      ? snap.text
-      : messageText;
+  const currentWin = activeAdminListWindowByGroup.get(groupJid);
+  const isSnapSameWindow = Boolean(
+    snap &&
+      currentWin &&
+      snap.updatedAt >= currentWin.openedAt &&
+      Date.now() - snap.updatedAt < 15 * 60 * 1000 &&
+      snap.filledCount > 0 &&
+      cargoAiService.isSameListContext(messageText, snap.text)
+  );
+  const sourceListText = isSnapSameWindow && snap ? snap.text : messageText;
+
+  // Anti-duplikat konten list: kalau list yg sama persis sudah dibalas dalam 6 jam terakhir -> SKIP!
+  if (cargoStore.hasRepliedListContent(sourceListText, 6)) {
+    cargoStore.addActivity(
+      'info',
+      'List Duplikat Dilewati',
+      `List yang sama sudah pernah dibalas sebelumnya (mencegah kirim ulang).`,
+      senderName
+    );
+    return;
+  }
+
+  // Kunci in-flight per grup supaya tidak ada 2 pengiriman paralel!
+  if (inFlightCargoSendByGroup.has(groupJid)) {
+    cargoStore.addActivity('info', 'Kirim Sedang Berjalan', `Melewati pesan dari ${senderName} karena bot masih memproses pengiriman lain.`, senderName);
+    return;
+  }
 
   let selection = cargoAiService.selectNamesForList(sourceListText, allNames, {
     maxNamesPerReply: cfg.maxNamesPerReply,
@@ -520,7 +546,7 @@ async function handleCargoGroupMessage(data: {
   });
 
   if (selection.selectedNames.length === 0) {
-    cargoStore.addActivity('info', 'Slot List Penuh (Skip)', selection.cappedReason, senderName);
+    cargoStore.addActivity('info', 'Slot List Penuh / Sudah Terlist', selection.cappedReason, senderName);
     return;
   }
 
@@ -532,45 +558,59 @@ async function handleCargoGroupMessage(data: {
   console.log(
     `📦 [Cargo] Menyiapkan balasan list (${effectiveShiftLabel}, Kelompok ${target.rosterGroup}, ${selection.selectedNames.length} org — ${selection.cappedReason})...`
   );
-  const sendRes = await whatsAppService.sendCargoGroupReply(groupJid, initialReplyText, {
-    quotedMsg: rawMsg,
-    typingMinSec: cfg.typingDelayMinSec,
-    typingMaxSec: cfg.typingDelayMaxSec,
-    respectAnnounceLock: cfg.respectAnnounceLock,
-    resolveTextBeforeSend: (currentText) => {
-      // Pastikan bot belum dimatikan & tidak ada anggota lain yg baru saja melengkapi list selama 3-7 dtk mengetik
-      const latestCfg = cargoStore.getConfig();
-      const stillOn = channel === 'EXPRESS' ? latestCfg.expressEnabled : latestCfg.enabled;
-      if (!stillOn) return null;
-      const freshSnap = latestCargoListByGroup.get(groupJid);
-      const latestText =
-        freshSnap && Date.now() - freshSnap.updatedAt < 15 * 60 * 1000 && freshSnap.filledCount > 0
-          ? freshSnap.text
-          : sourceListText;
-      const reselected = cargoAiService.selectNamesForList(latestText, allNames, {
-        maxNamesPerReply: cfg.maxNamesPerReply,
-        neverTakeAllSlots: cfg.neverTakeAllSlots,
-      });
-      if (reselected.selectedNames.length === 0) return null;
-      selection = reselected;
-      return (
-        cargoAiService.composeFilledListReply(latestText, reselected.selectedNames, {
-          format: cfg.replyFormat,
-          prefix: cfg.replyPrefix,
-        }) || currentText
-      );
-    },
-  });
+  inFlightCargoSendByGroup.add(groupJid);
+  let sendRes: { ok: boolean; locked?: boolean; cancelled?: boolean; finalText?: string; error?: string; delayMs?: number };
+  try {
+    sendRes = await whatsAppService.sendCargoGroupReply(groupJid, initialReplyText, {
+      quotedMsg: rawMsg,
+      typingMinSec: cfg.typingDelayMinSec,
+      typingMaxSec: cfg.typingDelayMaxSec,
+      respectAnnounceLock: cfg.respectAnnounceLock,
+      resolveTextBeforeSend: (currentText) => {
+        // Pastikan bot belum dimatikan & tidak ada anggota lain yg baru saja melengkapi list selama 2-5 dtk mengetik
+        const latestCfg = cargoStore.getConfig();
+        const stillOn = channel === 'EXPRESS' ? latestCfg.expressEnabled : latestCfg.enabled;
+        if (!stillOn) return null;
+        const freshSnap = latestCargoListByGroup.get(groupJid);
+        const freshWin = activeAdminListWindowByGroup.get(groupJid);
+        const latestText =
+          freshSnap &&
+          freshWin &&
+          freshSnap.updatedAt >= freshWin.openedAt &&
+          Date.now() - freshSnap.updatedAt < 15 * 60 * 1000 &&
+          freshSnap.filledCount > 0 &&
+          cargoAiService.isSameListContext(messageText, freshSnap.text)
+            ? freshSnap.text
+            : sourceListText;
+        if (cargoStore.hasRepliedListContent(latestText, 6)) return null;
+        const reselected = cargoAiService.selectNamesForList(latestText, allNames, {
+          maxNamesPerReply: cfg.maxNamesPerReply,
+          neverTakeAllSlots: cfg.neverTakeAllSlots,
+        });
+        if (reselected.selectedNames.length === 0) return null;
+        selection = reselected;
+        return (
+          cargoAiService.composeFilledListReply(latestText, reselected.selectedNames, {
+            format: cfg.replyFormat,
+            prefix: cfg.replyPrefix,
+          }) || currentText
+        );
+      },
+    });
+  } finally {
+    inFlightCargoSendByGroup.delete(groupJid);
+  }
 
   if (sendRes.ok) {
     const sentReplyText = sendRes.finalText || initialReplyText;
     const names = selection.selectedNames;
     const totalAmount = names.length * cfg.pricePerPerson;
     cargoStore.markRepliedMessage(msgId);
-    // Tutup jendela aktif agar bot tidak mengisi dua kali untuk shift ini
+    cargoStore.markRepliedListContent(sourceListText);
+    cargoStore.markRepliedListContent(sentReplyText);
+    // Tutup jendela aktif & HAPUS snapshot lama agar tidak pernah terpakai ulang!
     activeAdminListWindowByGroup.delete(groupJid);
-    // Update snapshot dengan list yang baru kita kirim
-    trackLatestCargoList(groupJid, sentReplyText);
+    latestCargoListByGroup.delete(groupJid);
     cargoStore.addShiftLog({
       channel,
       groupName: inspection.groupSubject || groupName,
