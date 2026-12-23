@@ -464,9 +464,26 @@ Balasan naturalmu:`;
   }
 
   /**
+   * Cek apakah 2 pesan list berasal dari pengumuman/kuota yang sama (agar snapshot lama
+   * tidak pernah tercampur ke pengumuman baru dari admin).
+   */
+  public isSameListContext(baseText: string, candidateText: string): boolean {
+    const a = this.parseListStructure(baseText);
+    const b = this.parseListStructure(candidateText);
+    if (a.neededCount !== null && b.neededCount !== null && a.neededCount !== b.neededCount) {
+      return false;
+    }
+    if (a.shiftLabel !== 'Umum' && b.shiftLabel !== 'Umum' && a.shiftLabel !== b.shiftLabel) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Memilih berapa banyak nama yang aman dimasukkan ke list berdasarkan:
    * - Sisa slot yang benar-benar masih kosong (misal butuh 5, 1 udah diisi -> maksimal 4!)
    * - Batas maksimal nama per reply dari setting dashboard
+   * - Anti-duplikat: lewati nama yang SUDAH tertulis di dalam list!
    * - Opsi neverTakeAllSlots: jika list masih kosong 0 terisi dan jumlah kita = seluruh kuota admin,
    *   sisakan 1 slot kosong supaya admin tidak curiga 1 nomor memborong seluruh shift.
    */
@@ -476,6 +493,7 @@ Balasan naturalmu:`;
     opts?: { maxNamesPerReply?: number; neverTakeAllSlots?: boolean }
   ): {
     selectedNames: string[];
+    alreadyListedNames: string[];
     remainingSlots: number | null;
     neededCount: number | null;
     filledCount: number;
@@ -486,13 +504,47 @@ Balasan naturalmu:`;
     const neverTakeAll = opts?.neverTakeAllSlots ?? cfg.neverTakeAllSlots ?? false;
     const struct = this.parseListStructure(originalText);
 
-    let limit = Math.min(availableNames.length, maxPerReply);
-    let cappedReason = `Sesuai roster aktif (${limit} orang).`;
+    // Filter nama yang SUDAH tertulis di baris bernomor list agar tidak pernah kirim ulang nama yang sama!
+    const existingListText = originalText
+      .split(/\r?\n/)
+      .filter((l) => /^\s*\d{1,2}\s*[.)]\s*\S/.test(l))
+      .join(' ')
+      .toLowerCase();
+
+    const alreadyListedNames: string[] = [];
+    const freshNames: string[] = [];
+    for (const name of availableNames) {
+      const clean = name.trim().toLowerCase();
+      if (!clean) continue;
+      const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const alreadyPresent =
+        existingListText.length > 0 && new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, 'iu').test(existingListText);
+      if (alreadyPresent) alreadyListedNames.push(name);
+      else freshNames.push(name);
+    }
+
+    if (freshNames.length === 0 && availableNames.length > 0) {
+      return {
+        selectedNames: [],
+        alreadyListedNames,
+        remainingSlots: struct.remainingSlots,
+        neededCount: struct.neededCount,
+        filledCount: struct.filledLines,
+        cappedReason: `Semua nama roster sudah ada di dalam list (${alreadyListedNames.join(', ')}).`,
+      };
+    }
+
+    let limit = Math.min(freshNames.length, maxPerReply);
+    let cappedReason =
+      alreadyListedNames.length > 0
+        ? `Sesuai roster (${limit} org baru, ${alreadyListedNames.length} sudah terlist).`
+        : `Sesuai roster aktif (${limit} orang).`;
 
     if (struct.remainingSlots !== null) {
       if (struct.remainingSlots <= 0) {
         return {
           selectedNames: [],
+          alreadyListedNames,
           remainingSlots: 0,
           neededCount: struct.neededCount,
           filledCount: struct.filledLines,
@@ -518,7 +570,8 @@ Balasan naturalmu:`;
     }
 
     return {
-      selectedNames: availableNames.slice(0, limit),
+      selectedNames: freshNames.slice(0, limit),
+      alreadyListedNames,
       remainingSlots: struct.remainingSlots,
       neededCount: struct.neededCount,
       filledCount: struct.filledLines,
