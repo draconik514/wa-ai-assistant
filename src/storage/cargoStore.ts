@@ -120,6 +120,16 @@ export interface CargoData {
   shiftLogs: CargoShiftLog[];
   activityLogs: CargoActivityLog[];
   repliedMsgIds: string[];
+  repliedListHashes: { hash: string; sentAt: string }[];
+}
+
+export function computeListFingerprint(text: string): string {
+  const normalized = String(text || '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, '')
+    .trim();
+  return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -265,6 +275,7 @@ function createDefaultData(): CargoData {
     shiftLogs: [],
     activityLogs: [],
     repliedMsgIds: [],
+    repliedListHashes: [],
   };
 }
 
@@ -335,6 +346,7 @@ export class CargoStore {
           : [],
         activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs : [],
         repliedMsgIds: Array.isArray(raw.repliedMsgIds) ? raw.repliedMsgIds : [],
+        repliedListHashes: Array.isArray(raw.repliedListHashes) ? raw.repliedListHashes : [],
       };
     } catch (err) {
       console.error('[CargoStore] Gagal memuat cargo.json:', err);
@@ -669,11 +681,37 @@ export class CargoStore {
     if (!msgId) return;
     if (!this.data.repliedMsgIds.includes(msgId)) {
       this.data.repliedMsgIds.push(msgId);
-      if (this.data.repliedMsgIds.length > 300) {
-        this.data.repliedMsgIds = this.data.repliedMsgIds.slice(-300);
+      if (this.data.repliedMsgIds.length > 500) {
+        this.data.repliedMsgIds = this.data.repliedMsgIds.slice(-500);
       }
       this.save();
     }
+  }
+
+  /**
+   * Cek apakah konten list yang sama persis sudah pernah dibalas dalam 6 jam terakhir
+   * (mencegah kirim ulang walaupun msgId berbeda akibat forward/retry WA).
+   */
+  public hasRepliedListContent(text: string, maxAgeHours = 6): boolean {
+    if (!text || text.trim().length < 10) return false;
+    const hash = computeListFingerprint(text);
+    const cutoffMs = Date.now() - maxAgeHours * 60 * 60 * 1000;
+    return (this.data.repliedListHashes || []).some(
+      (item) => item.hash === hash && new Date(item.sentAt).getTime() >= cutoffMs
+    );
+  }
+
+  public markRepliedListContent(text: string) {
+    if (!text || text.trim().length < 10) return;
+    const hash = computeListFingerprint(text);
+    const nowIso = new Date().toISOString();
+    const cutoffMs = Date.now() - 24 * 60 * 60 * 1000;
+    const cleaned = (this.data.repliedListHashes || []).filter(
+      (item) => item.hash !== hash && new Date(item.sentAt).getTime() >= cutoffMs
+    );
+    cleaned.push({ hash, sentAt: nowIso });
+    this.data.repliedListHashes = cleaned.slice(-200);
+    this.save();
   }
 
   public getShiftsCountToday(channel?: CargoChannel): number {
