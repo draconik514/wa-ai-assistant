@@ -62,7 +62,7 @@ export const config = {
   },
   dashboard: {
     port: parseInt(process.env.DASHBOARD_PORT || '3000', 10),
-    password: process.env.DASHBOARD_PASSWORD || 'Mursyid513135',
+    password: process.env.DASHBOARD_PASSWORD || 'change-me-in-env',
   },
 };
 
