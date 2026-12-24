@@ -224,7 +224,7 @@ class CargoAiService {
     else if (low.includes('menyusul')) shiftLabel = 'Menyusul';
 
     const hasListKeywords =
-      /(dibutuhkan\s*\d|butuh\s*\d|slot\s*\d|daftar nama|list\s*(?:nama|kerja|besok|cargo|express|shift|kosong)|isi\s*list|list\s*kosong)/i.test(
+      /(dibutuhkan\s*\d|butuh\s*\d|perlu\s*\d|cari\s*\d|mencari\s*\d|slot\s*\d|daftar nama|list\s*(?:nama|kerja|besok|cargo|express|shift|kosong)|isi\s*list|list\s*kosong)/i.test(
         text
       );
 
@@ -286,12 +286,22 @@ class CargoAiService {
       };
     }
 
-    // 2. Pesan dari ADMIN — WAJIB ada bukti list nyata:
+    // 2. Pesan dari ADMIN — WAJIB ada bukti list/permintaan pekerja nyata:
     //    (a) minimal 2 baris bernomor kosong (1. \n2. \n...), ATAU
-    //    (b) angka kuota "dibutuhkan X orang" / "butuh X orang" yang belum penuh.
+    //    (b) angka kuota "dibutuhkan X orang" / "butuh X orang" yang belum penuh, ATAU
+    //    (c) permintaan pekerja eksplisit disertai jadwal hari/jam (misal "butuh pekerja besok jam 08:00 - 15:00").
+    const hasWorkerScheduleRequest =
+      /(dibutuhkan|butuh|perlu|cari|mencari|lowongan).{0,45}\b(orang|org|pekerja|crew|kuli|tenaga|helper|anggota)\b/i.test(
+        messageText
+      ) &&
+      /(jam|pukul|besok|hari ini|lusa|senin|selasa|rabu|kamis|jumat|sabtu|minggu|pagi|siang|sore|malam|sampai|\d{1,2}[:.]\d{2})/i.test(
+        messageText
+      );
+
     const hasStrongListStructure =
       struct.emptyLines >= 2 ||
-      (struct.neededCount !== null && struct.filledLines < struct.neededCount);
+      (struct.neededCount !== null && struct.filledLines < struct.neededCount) ||
+      hasWorkerScheduleRequest;
 
     if (!hasStrongListStructure) {
       return {
@@ -408,7 +418,9 @@ Balas HANYA dalam JSON valid tanpa markdown:
     // 5. Fallback heuristic jika semua AI sedang tidak tersedia (ketat: hanya kalau jelas list kosong/kuota)
     const clearlyOpen =
       hasStrongListStructure &&
-      (struct.emptyLines >= 2 || (struct.neededCount !== null && struct.filledLines < struct.neededCount && struct.hasListKeywords));
+      (struct.emptyLines >= 2 ||
+        (struct.neededCount !== null && struct.filledLines < struct.neededCount && struct.hasListKeywords) ||
+        hasWorkerScheduleRequest);
 
     return {
       intent: clearlyOpen ? 'OPEN_LIST' : 'NORMAL_CHAT',
@@ -595,12 +607,12 @@ Balasan naturalmu:`;
     opts?: { prefix?: string; format?: 'COPY_LIST' | 'NUMBERED' | 'COMMA' | 'SIMPLE' }
   ): string {
     const cfg = cargoStore.getConfig();
-    const format = opts?.format ?? cfg.replyFormat ?? 'COPY_LIST';
+    const format = opts?.format ?? cfg.replyFormat ?? 'SIMPLE';
     const prefix = (opts?.prefix ?? cfg.replyPrefix ?? '').trim();
 
     if (namesToInsert.length === 0) return '';
 
-    // Mode non-copy (klasik)
+    // Mode non-copy (default SIMPLE: kirim nama-namanya saja baris per baris tanpa salin teks admin)
     if (format !== 'COPY_LIST') {
       return this.formatListReply(namesToInsert, { prefix, format });
     }
@@ -677,7 +689,7 @@ Balasan naturalmu:`;
   public formatListReply(names: string[], opts?: { prefix?: string; format?: 'COPY_LIST' | 'NUMBERED' | 'COMMA' | 'SIMPLE' }): string {
     const cfg = cargoStore.getConfig();
     const prefix = (opts?.prefix ?? cfg.replyPrefix ?? '').trim();
-    const format = opts?.format ?? cfg.replyFormat ?? 'NUMBERED';
+    const format = opts?.format ?? cfg.replyFormat ?? 'SIMPLE';
 
     if (names.length === 0) return '';
 

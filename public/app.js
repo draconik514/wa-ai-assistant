@@ -984,7 +984,7 @@ function setCargoRosterFilter(filter) {
 function formatCargoPreview(names, cfg) {
   if (!names || names.length === 0) return 'Belum ada anggota aktif.';
   const prefix = (cfg.replyPrefix || '').trim();
-  const fmt = cfg.replyFormat || 'NUMBERED';
+  const fmt = cfg.replyFormat || 'SIMPLE';
   let body = '';
   if (fmt === 'COMMA') body = names.join(', ');
   else if (fmt === 'SIMPLE') body = names.join('\n');
@@ -1148,7 +1148,7 @@ function renderCargo() {
     setVal('cargoMaxNames', cfg.maxNamesPerReply ?? 5);
     setVal('cargoRotationMode', cfg.rotationMode || 'AUTO_WEEKLY');
     setVal('cargoActiveGroupSelect', cfg.activeRosterGroup || 'A');
-    setVal('cargoReplyFormat', cfg.replyFormat || 'COPY_LIST');
+    setVal('cargoReplyFormat', cfg.replyFormat || 'SIMPLE');
     setVal('cargoReplyPrefix', cfg.replyPrefix || '');
     setVal('cargoTypingMin', cfg.typingDelayMinSec ?? 2);
     setVal('cargoTypingMax', cfg.typingDelayMaxSec ?? 5);

@@ -243,7 +243,7 @@ function createDefaultData(): CargoData {
       rotationMode: 'AUTO_WEEKLY',
       typingDelayMinSec: 2,
       typingDelayMaxSec: 5,
-      replyFormat: 'COPY_LIST',
+      replyFormat: 'SIMPLE',
       replyPrefix: '',
       neverTakeAllSlots: false,
       autoDisableAfterSend: true,
