@@ -100,6 +100,9 @@ export class WhatsAppService {
   private connected = false;
   private currentQrDataUrl: string | null = null;
   private currentQrUpdatedAt: string | null = null;
+  private currentPairingCode: string | null = null;
+  private currentPairingPhone: string | null = null;
+  private currentPairingUpdatedAt: string | null = null;
   private lastDisconnectReason: string | null = null;
 
   constructor() {
@@ -181,6 +184,9 @@ export class WhatsAppService {
       isConnecting: this.isConnecting,
       qrDataUrl: this.currentQrDataUrl,
       qrUpdatedAt: this.currentQrUpdatedAt,
+      pairingCode: this.currentPairingCode,
+      pairingPhone: this.currentPairingPhone,
+      pairingUpdatedAt: this.currentPairingUpdatedAt,
       lastDisconnectReason: this.lastDisconnectReason,
     };
   }
@@ -288,6 +294,9 @@ export class WhatsAppService {
     this.isConnecting = false;
     this.currentQrDataUrl = null;
     this.currentQrUpdatedAt = null;
+    this.currentPairingCode = null;
+    this.currentPairingPhone = null;
+    this.currentPairingUpdatedAt = null;
     this.lastDisconnectReason = 'Sesi direset, sedang menyiapkan QR Code baru...';
 
     const authFolder = config.instance.authDir;
@@ -298,6 +307,58 @@ export class WhatsAppService {
     }
 
     await this.start();
+  }
+
+  /**
+   * Meminta Kode Tautan 8 karakter (Link with Phone Number) agar bisa login WA tanpa kamera/QR.
+   */
+  public async requestPhonePairingCode(rawPhone: string): Promise<{ ok: boolean; code?: string; phone?: string; error?: string }> {
+    let digits = String(rawPhone || '').replace(/[^0-9]/g, '');
+    if (digits.startsWith('08')) digits = '62' + digits.slice(1);
+    else if (digits.startsWith('0')) digits = '62' + digits.slice(1);
+    else if (digits.startsWith('8')) digits = '62' + digits;
+
+    if (digits.length < 9 || digits.length > 15) {
+      return { ok: false, error: 'Nomor WA tidak valid. Gunakan format 08... atau 628...' };
+    }
+
+    // Jika masih terhubung atau sesi sudah registered, reset dulu agar bisa minta pairing code baru
+    if (this.connected || this.sock?.authState?.creds?.registered) {
+      await this.resetSessionAndReconnect();
+    } else if (!this.sock && !this.isConnecting) {
+      this.start().catch(() => {});
+    }
+
+    // Tunggu socket siap (maks 8 detik)
+    const startedAt = Date.now();
+    while ((!this.sock || typeof this.sock.requestPairingCode !== 'function') && Date.now() - startedAt < 8000) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+
+    if (!this.sock) {
+      return { ok: false, error: 'Socket WhatsApp belum siap, coba klik lagi dalam 3 detik.' };
+    }
+
+    // Beri jeda singkat supaya koneksi WebSocket init selesai sebelum kirim IQ pairing code
+    if (!this.currentQrDataUrl) {
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+
+    try {
+      const rawCode = await this.sock.requestPairingCode(digits);
+      const cleanCode = String(rawCode || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      const formatted = cleanCode.length === 8 ? `${cleanCode.slice(0, 4)}-${cleanCode.slice(4)}` : cleanCode;
+      this.currentPairingCode = formatted;
+      this.currentPairingPhone = digits;
+      this.currentPairingUpdatedAt = new Date().toISOString();
+      this.lastDisconnectReason = `Kode tautan siap untuk ${digits}. Masukkan di WA HP: Perangkat Tertaut -> Tautkan dengan nomor telepon.`;
+      console.log(`\n🔑 [WhatsApp Pairing Code] Nomor: ${digits} -> KODE: ${formatted}\n`);
+      return { ok: true, code: formatted, phone: digits };
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      console.error('[WhatsApp] Gagal membuat pairing code:', msg);
+      return { ok: false, error: `Gagal membuat kode tautan: ${msg}` };
+    }
   }
 
   public async start(): Promise<void> {
@@ -401,6 +462,9 @@ export class WhatsAppService {
             this.reconnectAttempts = 0;
             this.currentQrDataUrl = null;
             this.currentQrUpdatedAt = null;
+            this.currentPairingCode = null;
+            this.currentPairingPhone = null;
+            this.currentPairingUpdatedAt = null;
             try {
               fs.rmSync(authFolder, { recursive: true, force: true });
             } catch (rmErr) {
@@ -435,6 +499,9 @@ export class WhatsAppService {
           this.connected = true;
           this.currentQrDataUrl = null;
           this.currentQrUpdatedAt = null;
+          this.currentPairingCode = null;
+          this.currentPairingPhone = null;
+          this.currentPairingUpdatedAt = null;
           this.lastDisconnectReason = null;
           await sock.sendPresenceUpdate('unavailable').catch(() => {});
           console.log('\n✅ [WhatsApp] BOT BERHASIL TERHUBUNG KE WHATSAPP (Mode Offline/Stealth)!\n');

@@ -123,8 +123,16 @@
           <ol class="qr-steps">
             <li>Buka aplikasi <strong>WhatsApp</strong> di HP kamu</li>
             <li>Ketuk menu <strong>Perangkat Tertaut</strong> &rarr; <strong>Tautkan Perangkat</strong></li>
-            <li>Arahkan kamera HP ke kotak <strong>QR Code</strong> di sebelah kanan</li>
+            <li>Scan <strong>QR Code</strong> di samping, <strong>ATAU</strong> ketuk <em>&ldquo;Tautkan dengan nomor telepon&rdquo;</em> jika kamera HP rusak</li>
           </ol>
+          <form class="pairing-phone-form" onsubmit="event.preventDefault(); requestWaPairingCode();">
+            <input id="waPairingPhoneInput" placeholder="Nomor WA tanpa kamera (misal: 081234567890)" />
+            <button type="submit" class="btn-indigo btn-sm" id="waPairingCodeBtn">Minta Kode 8 Digit</button>
+          </form>
+          <div id="waPairingCodeBox" class="pairing-code-box hidden">
+            <span class="muted" style="font-size: 12px;">Ketik kode ini di HP (<span id="waPairingPhoneLabel">-</span>):</span>
+            <strong id="waPairingCodeVal" class="pairing-code-val">---- ----</strong>
+          </div>
           <div class="qr-actions">
             <button type="button" class="btn-amber btn-sm" id="resetWaBtn" onclick="resetWaSession()">
               Reset Sesi &amp; Minta QR Baru

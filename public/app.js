@@ -289,6 +289,48 @@ function renderWaPairing(s) {
     qrPlaceholder.classList.remove('hidden');
     timeBadge.textContent = 'Menghubungkan ke server WA...';
   }
+
+  const codeBox = document.getElementById('waPairingCodeBox');
+  const codeVal = document.getElementById('waPairingCodeVal');
+  const phoneLbl = document.getElementById('waPairingPhoneLabel');
+  if (codeBox && codeVal && phoneLbl) {
+    if (s.waPairingCode) {
+      codeVal.textContent = s.waPairingCode;
+      phoneLbl.textContent = s.waPairingPhone || '-';
+      codeBox.classList.remove('hidden');
+    } else {
+      codeBox.classList.add('hidden');
+    }
+  }
+}
+
+async function requestWaPairingCode() {
+  const input = document.getElementById('waPairingPhoneInput');
+  const btn = document.getElementById('waPairingCodeBtn');
+  const phone = input?.value?.trim();
+  if (!phone) {
+    showToast('Masukkan nomor WA yang ingin ditautkan (misal: 0812...).', 'error');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Meminta kode...';
+  }
+  try {
+    const res = await api('/api/wa/pairing-code', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    });
+    showToast(`Kode tautan siap: ${res.code}! Masukkan di WA HP Yusril.`, 'success');
+    await loadState();
+  } catch (err) {
+    showToast(err.message || 'Gagal meminta kode tautan.', 'error');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Minta Kode 8 Digit';
+    }
+  }
 }
 
 async function resetWaSession() {

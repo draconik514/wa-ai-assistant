@@ -41,6 +41,9 @@ export interface WaDashboardStatus {
   isConnecting: boolean;
   qrDataUrl: string | null;
   qrUpdatedAt: string | null;
+  pairingCode?: string | null;
+  pairingPhone?: string | null;
+  pairingUpdatedAt?: string | null;
   lastDisconnectReason: string | null;
 }
 
@@ -51,7 +54,8 @@ export class DashboardService {
     getWaStatus: () => WaDashboardStatus,
     onSummarizeNow: () => Promise<number>,
     onResetWa?: () => Promise<void>,
-    onCheckCargoGroup?: () => Promise<{ ok: boolean; message: string; groupSubject?: string; announceLocked?: boolean; admins?: any[] }>
+    onCheckCargoGroup?: () => Promise<{ ok: boolean; message: string; groupSubject?: string; announceLocked?: boolean; admins?: any[] }>,
+    onRequestPairingCode?: (phone: string) => Promise<{ ok: boolean; code?: string; phone?: string; error?: string }>
   ) {
     const port = config.dashboard.port;
 
@@ -116,6 +120,17 @@ export class DashboardService {
             await onResetWa();
           }
           this.sendJson(res, 200, { ok: true });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/wa/pairing-code') {
+          const body = await this.readJsonBody(req);
+          if (!onRequestPairingCode) {
+            this.sendJson(res, 503, { ok: false, error: 'Handler pairing code belum aktif.' });
+            return;
+          }
+          const result = await onRequestPairingCode(String(body?.phone || ''));
+          this.sendJson(res, result.ok ? 200 : 400, result);
           return;
         }
 
@@ -714,6 +729,9 @@ export class DashboardService {
       waConnected: waStatus.connected,
       waQrDataUrl: waStatus.qrDataUrl,
       waQrUpdatedAt: waStatus.qrUpdatedAt,
+      waPairingCode: waStatus.pairingCode || null,
+      waPairingPhone: waStatus.pairingPhone || null,
+      waPairingUpdatedAt: waStatus.pairingUpdatedAt || null,
       waLastReason: waStatus.lastDisconnectReason,
       uptimeSec: Math.floor(process.uptime()),
       botMemMb: (process.memoryUsage().rss / 1024 / 1024).toFixed(1),

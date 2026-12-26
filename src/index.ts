@@ -723,7 +723,8 @@ async function main() {
     whatsAppService.getWaStatus.bind(whatsAppService),
     flushAllSummaries,
     whatsAppService.resetSessionAndReconnect.bind(whatsAppService),
-    whatsAppService.refreshCargoGroupStatus.bind(whatsAppService)
+    whatsAppService.refreshCargoGroupStatus.bind(whatsAppService),
+    whatsAppService.requestPhonePairingCode.bind(whatsAppService)
   );
 
   // Hanya instance utama yang menjalankan Telegram polling (/command) & cron harian/akademik
