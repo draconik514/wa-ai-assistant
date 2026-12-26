@@ -5,6 +5,7 @@ dist/
 !.env.example
 !.env.adik.example
 !.env.yusril.example
+!.env.tazka.example
 auth_info_baileys/
 auth_info_*/
 *.log
