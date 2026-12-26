@@ -706,6 +706,11 @@ export class DashboardService {
     const waStatus = getWaStatus();
 
     return {
+      instance: {
+        name: config.instance.name,
+        port: config.dashboard.port,
+        cargoOnlyMode: config.instance.cargoOnlyMode,
+      },
       waConnected: waStatus.connected,
       waQrDataUrl: waStatus.qrDataUrl,
       waQrUpdatedAt: waStatus.qrUpdatedAt,

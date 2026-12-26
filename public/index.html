@@ -59,6 +59,7 @@
             <span class="muted mono" id="lastSync">Sinkronisasi...</span>
           </div>
           <div class="status-pills">
+            <span class="status-pill" id="topInstancePill">Utama • :3000</span>
             <span class="status-pill is-connecting" id="topWaPill">
               <span class="pulse-dot"></span>
               <span id="topWaText">Menghubungkan</span>
@@ -520,6 +521,7 @@
             <button type="button" class="btn-green btn-sm" id="cargoToggleBtn" onclick="toggleCargoEnabled()">Aktifkan Cargo</button>
             <button type="button" class="btn-green btn-sm" id="expressToggleBtn" onclick="toggleExpressEnabled()">Aktifkan Express</button>
             <button type="button" class="btn-indigo btn-sm" id="cargoCheckGroupBtn" onclick="checkCargoGroupStatus()">Cek Status Grup &amp; Admin</button>
+            <button type="button" class="btn-ghost btn-sm" onclick="confirmResetWa()" title="Reset sesi WhatsApp &amp; scan QR baru">Reset WA</button>
           </div>
         </section>
 

@@ -82,6 +82,35 @@ async function logout() {
 }
 
 function renderTopbar(s) {
+  const inst = s.instance || { name: 'Utama', port: 3000, cargoOnlyMode: false };
+  const instPill = document.getElementById('topInstancePill');
+  if (instPill) {
+    instPill.textContent = `${inst.name} • :${inst.port}`;
+  }
+  const titleEl = document.querySelector('.topbar-title');
+  if (titleEl) {
+    titleEl.textContent = inst.cargoOnlyMode
+      ? `WA Cargo Worker — ${inst.name}`
+      : 'WA AI Operations Console';
+  }
+  document.title = inst.cargoOnlyMode
+    ? `WA Cargo (${inst.name}) — Console`
+    : 'WA AI Assistant — Operations Console';
+
+  // Pada worker cargo-only (misal Adik / Yusril), sembunyikan tab pribadi dan fokus di Bisnis Cargo
+  const nonCargoPages = ['overview', 'academic', 'finance', 'materials', 'vault'];
+  document.querySelectorAll('.page-nav-btn').forEach((btn) => {
+    const p = btn.dataset.page;
+    if (nonCargoPages.includes(p)) {
+      btn.classList.toggle('hidden', Boolean(inst.cargoOnlyMode));
+    }
+  });
+  document.getElementById('vipToggleBtn')?.classList.toggle('hidden', Boolean(inst.cargoOnlyMode));
+  document.getElementById('summarizeBtn')?.classList.toggle('hidden', Boolean(inst.cargoOnlyMode));
+  if (inst.cargoOnlyMode && activePage !== 'cargo') {
+    switchPage('cargo');
+  }
+
   const waPill = document.getElementById('topWaPill');
   const waText = document.getElementById('topWaText');
   waPill.className = 'status-pill ' + (s.waConnected ? 'is-online' : 'is-connecting');
@@ -952,8 +981,13 @@ function updateNavBadges(s) {
 }
 
 function switchPage(page) {
+  if (appState?.instance?.cargoOnlyMode && page !== 'cargo') {
+    page = 'cargo';
+  }
   activePage = page;
-  localStorage.setItem('wa_dash_page', page);
+  if (!appState?.instance?.cargoOnlyMode) {
+    localStorage.setItem('wa_dash_page', page);
+  }
   document.querySelectorAll('.page-view').forEach((el) => {
     el.classList.toggle('hidden', el.dataset.page !== page);
   });
