@@ -1,15 +1,28 @@
 import dotenv from 'dotenv';
 import path from 'path';
 
-// Load .env file
+// Load base .env first, then optional instance override (e.g., ENV_FILE=.env.adik)
 dotenv.config();
+if (process.env.ENV_FILE) {
+  dotenv.config({ path: path.resolve(process.cwd(), process.env.ENV_FILE), override: true });
+}
 
 function parseIntOrDefault(value: string | undefined, fallback: number): number {
   const parsed = parseInt(value || '', 10);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const cargoOnlyMode = process.env.CARGO_ONLY_MODE === 'true';
+
 export const config = {
+  instance: {
+    name: (process.env.INSTANCE_NAME || 'Utama').trim(),
+    cargoOnlyMode,
+    disableTelegramPolling: process.env.DISABLE_TELEGRAM_POLLING === 'true' || cargoOnlyMode,
+    defaultMaxNames: parseIntOrDefault(process.env.CARGO_DEFAULT_MAX_NAMES, 5),
+    dataDir: path.resolve(process.cwd(), process.env.DATA_DIR || 'data'),
+    authDir: path.resolve(process.cwd(), process.env.WA_AUTH_DIR || 'auth_info_baileys'),
+  },
   gemini: {
     apiKey: process.env.GEMINI_API_KEY || '',
     model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
