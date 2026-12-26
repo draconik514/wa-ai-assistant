@@ -329,6 +329,9 @@ async function handleCargoGroupMessage(data: {
   const channel = cargoStore.detectChannel(inspection.groupSubject || groupName) || 'CARGO';
   const channelEnabled = channel === 'EXPRESS' ? Boolean(cfg.expressEnabled) : Boolean(cfg.enabled);
   const channelLabel = channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
+  const instanceTag = config.instance.name && config.instance.name.toLowerCase() !== 'utama'
+    ? `[${config.instance.name}] `
+    : '';
 
   // Catat snapshot list terbaru bila pesan berisi daftar bernomor (termasuk dari anggota lain yang lebih cepat)
   trackLatestCargoList(groupJid, messageText);
@@ -381,7 +384,7 @@ async function handleCargoGroupMessage(data: {
         senderName
       );
       await telegramService.sendMessage(
-        `🛡️ <b>[Cargo Anti-Curiga]</b>\n👤 <b>Dari:</b> ${senderName}\n💬 <b>Pesan:</b> ${messageText.slice(0, 140)}\n🤖 <b>Balasan Palu-Kaili:</b> ${antiReply.text}`,
+        `🛡️ <b>${instanceTag}[Cargo Anti-Curiga]</b>\n👤 <b>Dari:</b> ${senderName}\n💬 <b>Pesan:</b> ${messageText.slice(0, 140)}\n🤖 <b>Balasan Palu-Kaili:</b> ${antiReply.text}`,
         'HTML'
       );
     } else {
@@ -460,7 +463,7 @@ async function handleCargoGroupMessage(data: {
         senderName
       );
       await telegramService.sendMessage(
-        `📦 <b>[JNT ${channelLabel}] LIST TERBUKA TERDETEKSI!</b>\n⚠️ Status Auto-List ${channelLabel} sedang <b>OFF</b> (nunggu kamu aktifkan untuk shift ini).\n\n👤 <b>Admin:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel}\n📝 <b>Cuplikan:</b>\n${messageText.slice(0, 350)}`,
+        `📦 <b>${instanceTag}[JNT ${channelLabel}] LIST TERBUKA TERDETEKSI!</b>\n⚠️ Status Auto-List ${channelLabel} sedang <b>OFF</b> (nunggu kamu aktifkan untuk shift ini).\n\n👤 <b>Admin:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel}\n📝 <b>Cuplikan:</b>\n${messageText.slice(0, 350)}`,
         'HTML'
       );
     }
@@ -648,7 +651,7 @@ async function handleCargoGroupMessage(data: {
       senderName
     );
     await telegramService.sendMessage(
-      `✅ <b>[Bisnis ${channelLabel}] LIST BERHASIL DIKIRIM!</b>\n\n🏢 <b>Grup:</b> ${inspection.groupSubject || groupName}\n👤 <b>Admin/Sumber:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel} (Kelompok ${target.rosterGroup})\n💰 <b>Potensi Cuan:</b> Rp ${totalAmount.toLocaleString('id-ID')} (${names.length} org × Rp ${cfg.pricePerPerson.toLocaleString('id-ID')})\n⏱️ <b>Simulasi Ketik:</b> ${((sendRes.delayMs || 0) / 1000).toFixed(1)} detik\n🤖 <b>AI:</b> ${analysis.aiProvider}\n\n<b>Balasan Terkirim:</b>\n${sentReplyText}${autoPausedNote}`,
+      `✅ <b>${instanceTag}[Bisnis ${channelLabel}] LIST BERHASIL DIKIRIM!</b>\n\n🏢 <b>Grup:</b> ${inspection.groupSubject || groupName}\n👤 <b>Admin/Sumber:</b> ${senderName}\n🏷️ <b>Shift:</b> ${effectiveShiftLabel} (Kelompok ${target.rosterGroup})\n💰 <b>Potensi Cuan:</b> Rp ${totalAmount.toLocaleString('id-ID')} (${names.length} org × Rp ${cfg.pricePerPerson.toLocaleString('id-ID')})\n⏱️ <b>Simulasi Ketik:</b> ${((sendRes.delayMs || 0) / 1000).toFixed(1)} detik\n🤖 <b>AI:</b> ${analysis.aiProvider}\n\n<b>Balasan Terkirim:</b>\n${sentReplyText}${autoPausedNote}`,
       'HTML'
     );
   } else if (sendRes.cancelled) {
@@ -686,7 +689,12 @@ async function handleCargoGroupMessage(data: {
 
 async function main() {
   console.log('====================================================');
-  console.log('🤖 WA AI ASSISTANT (Executive Deadline & Task Bot)');
+  console.log(
+    config.instance.cargoOnlyMode
+      ? `📦 WA CARGO WORKER [${config.instance.name}] (Port ${config.dashboard.port})`
+      : `🤖 WA AI ASSISTANT [${config.instance.name}] (Executive Deadline & Task Bot)`
+  );
+  console.log(`📁 Data: ${config.instance.dataDir} | Auth: ${config.instance.authDir}`);
   console.log('====================================================');
 
   const { valid, missing } = validateRequiredEnv();
@@ -710,40 +718,50 @@ async function main() {
     return;
   }
 
-  // 1. Initialize Cron Schedulers, Web Dashboard & Telegram Command Listener
-  initDailyReminderJob();
+  // 1. Initialize Web Dashboard (selalu aktif di tiap port instance)
   dashboardService.start(
     whatsAppService.getWaStatus.bind(whatsAppService),
     flushAllSummaries,
     whatsAppService.resetSessionAndReconnect.bind(whatsAppService),
     whatsAppService.refreshCargoGroupStatus.bind(whatsAppService)
   );
-  telegramService.startCommandListener(
-    flushAllSummaries,
-    whatsAppService.sendReply.bind(whatsAppService),
-    whatsAppService.isConnected.bind(whatsAppService),
-    whatsAppService.resetSessionAndReconnect.bind(whatsAppService)
-  );
 
-  // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
-  cron.schedule(
-    '0 21 * * *',
-    () => {
-      console.log('[Scheduler] Menjalankan rangkuman harian otomatis jam 21:00...');
-      flushAllSummaries().catch((err) => console.error('[Scheduler] Summary flush error:', err));
-    },
-    { timezone: config.cron.timezone }
-  );
+  // Hanya instance utama yang menjalankan Telegram polling (/command) & cron harian/akademik
+  // agar tidak bentrok 409 Conflict di Telegram API.
+  if (!config.instance.disableTelegramPolling) {
+    telegramService.startCommandListener(
+      flushAllSummaries,
+      whatsAppService.sendReply.bind(whatsAppService),
+      whatsAppService.isConnected.bind(whatsAppService),
+      whatsAppService.resetSessionAndReconnect.bind(whatsAppService)
+    );
+  } else {
+    console.log(`🔇 [Telegram] Polling command dimatikan pada worker "${config.instance.name}" (hanya kirim alert Cargo).`);
+  }
 
-  // Jadwalkan kirim notifikasi yang tertahan saat Jam Tidur tepat pukul 06:00 pagi
-  cron.schedule(
-    '0 6 * * *',
-    () => {
-      console.log('[Scheduler] Mengirim rekap notifikasi jam tidur pukul 06:00...');
-      flushQuietNotifications().catch((err) => console.error('[Scheduler] Quiet flush error:', err));
-    },
-    { timezone: config.cron.timezone }
-  );
+  if (!config.instance.cargoOnlyMode) {
+    initDailyReminderJob();
+
+    // Jadwalkan rangkuman harian otomatis jam 21:00 malam untuk grup rangkuman (misal BagiProject)
+    cron.schedule(
+      '0 21 * * *',
+      () => {
+        console.log('[Scheduler] Menjalankan rangkuman harian otomatis jam 21:00...');
+        flushAllSummaries().catch((err) => console.error('[Scheduler] Summary flush error:', err));
+      },
+      { timezone: config.cron.timezone }
+    );
+
+    // Jadwalkan kirim notifikasi yang tertahan saat Jam Tidur tepat pukul 06:00 pagi
+    cron.schedule(
+      '0 6 * * *',
+      () => {
+        console.log('[Scheduler] Mengirim rekap notifikasi jam tidur pukul 06:00...');
+        flushQuietNotifications().catch((err) => console.error('[Scheduler] Quiet flush error:', err));
+      },
+      { timezone: config.cron.timezone }
+    );
+  }
 
   // 2. Set Up WhatsApp Listener
   whatsAppService.setMessageHandler(async (data) => {
