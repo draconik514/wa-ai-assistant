@@ -10,7 +10,9 @@ npm install
 echo "🔨 Build TypeScript..."
 npm run build
 
-echo "🚀 Restart bot PM2..."
-pm2 restart wa-ai-bot
+echo "🚀 Restart semua bot PM2 yang aktif..."
+pm2 restart wa-ai-bot --update-env || true
+pm2 restart wa-cargo-adik --update-env 2>/dev/null || true
+pm2 restart wa-cargo-yusril --update-env 2>/dev/null || true
 
-echo "✅ Update selesai! Cek log dengan: pm2 logs wa-ai-bot"
+echo "✅ Update selesai! Cek status dengan: pm2 list"
