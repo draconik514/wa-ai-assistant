@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 import { cargoStore } from './cargoStore.js';
 
 export type MatchMode =
@@ -34,7 +35,7 @@ export interface TargetConfig {
   self_vault_number?: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const TARGETS_FILE = path.join(DATA_DIR, 'targets.json');
 
 export class TargetStore {
@@ -136,6 +137,22 @@ export class TargetStore {
     isGroup: boolean;
   }): { allowed: boolean; mode: MatchMode; matchedReason?: string } {
     const { groupName, senderName, senderJid, isGroup } = params;
+
+    // Mode khusus Worker Cargo: HANYA memantau grup Bisnis Cargo & Express (chat pribadi/grup lain diabaikan total)
+    if (config.instance.cargoOnlyMode) {
+      if (isGroup && cargoStore.isCargoGroup(groupName)) {
+        return {
+          allowed: true,
+          mode: 'CARGO_GROUP',
+          matchedReason: `Grup Bisnis Cargo [${config.instance.name}]: "${groupName}"`,
+        };
+      }
+      return {
+        allowed: false,
+        mode: 'IGNORED',
+        matchedReason: 'Mode CARGO_ONLY_MODE aktif',
+      };
+    }
 
     // 1. Cek VIP Emergency (chat pribadi dari kontak VIP seperti Tiwi, Bunda)
     if (!isGroup) {

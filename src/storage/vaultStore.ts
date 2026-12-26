@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export type VaultCategory = 'AKUN' | 'EMAIL' | 'HOSTING' | 'BANK' | 'CATATAN' | 'LAINNYA';
 
@@ -23,7 +24,7 @@ interface EncryptedRecord {
   data: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const VAULT_FILE = path.join(DATA_DIR, 'vault.enc.json');
 const SALT = 'wa-ai-assistant-vault-salt-v1';
 

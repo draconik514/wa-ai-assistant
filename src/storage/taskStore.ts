@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export interface TaskItem {
   id: string;
@@ -19,7 +20,7 @@ export interface TaskItem {
   remindedH1Hour?: boolean;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const TASKS_FILE = path.join(DATA_DIR, 'tasks.json');
 
 export class TaskStore {

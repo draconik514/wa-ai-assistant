@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export type TransactionType = 'EXPENSE' | 'INCOME';
 
@@ -27,7 +28,7 @@ interface FinanceFileData {
   transactions: FinanceTransaction[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const FINANCE_FILE = path.join(DATA_DIR, 'finance.json');
 
 export class FinanceStore {

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export type LinkCategory = 'DRIVE' | 'MEETING' | 'FORM' | 'KAMPUS' | 'LAINNYA';
 
@@ -13,7 +14,7 @@ export interface SavedLink {
   savedAt: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const LINKS_FILE = path.join(DATA_DIR, 'links.json');
 
 export class LinkStore {

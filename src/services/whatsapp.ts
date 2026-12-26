@@ -66,7 +66,7 @@ interface PersistedContactsData {
   lidToPn: Record<string, string>;
 }
 
-const CONTACTS_MAP_FILE = path.resolve(process.cwd(), 'data', 'contacts-map.json');
+const CONTACTS_MAP_FILE = path.join(config.instance.dataDir, 'contacts-map.json');
 
 export class WhatsAppService {
   private sock: WASocket | null = null;
@@ -290,11 +290,11 @@ export class WhatsAppService {
     this.currentQrUpdatedAt = null;
     this.lastDisconnectReason = 'Sesi direset, sedang menyiapkan QR Code baru...';
 
-    const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
+    const authFolder = config.instance.authDir;
     try {
       fs.rmSync(authFolder, { recursive: true, force: true });
     } catch (err) {
-      console.warn('[WhatsApp] Gagal menghapus folder auth_info_baileys:', err);
+      console.warn(`[WhatsApp] Gagal menghapus folder auth (${authFolder}):`, err);
     }
 
     await this.start();
@@ -307,7 +307,7 @@ export class WhatsAppService {
     try {
       this.cleanupSocket();
 
-      const authFolder = path.resolve(process.cwd(), 'auth_info_baileys');
+      const authFolder = config.instance.authDir;
       const { state, saveCreds } = await useMultiFileAuthState(authFolder);
       const { version, isLatest } = await this.resolveWaVersion();
 
@@ -617,7 +617,7 @@ export class WhatsAppService {
 
     // Khusus Self-Chat ("Kirim pesan ke diri sendiri") untuk Backup Sandi & Rahasia otomatis
     if (msg.key.fromMe) {
-      if (isGroup || !this.onSelfChatCallback) return;
+      if (config.instance.cargoOnlyMode || isGroup || !this.onSelfChatCallback) return;
       const keyAny = msg.key as any;
       const altJid: string = keyAny.remoteJidAlt || keyAny.senderPn || '';
       const selfNum = targetStore.getSelfVaultNumber();

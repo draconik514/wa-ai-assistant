@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export interface ProviderUsage {
   requestsToday: number;
@@ -24,7 +25,7 @@ export interface AiUsageData {
   groqMedia: ProviderUsage;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const USAGE_FILE = path.join(DATA_DIR, 'ai-usage.json');
 
 function emptyProvider(): ProviderUsage {

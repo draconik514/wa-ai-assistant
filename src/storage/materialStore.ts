@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export type MaterialFileType = 'PDF' | 'PPT' | 'DOC' | 'IMAGE' | 'LINK' | 'NOTE';
 
@@ -17,7 +18,7 @@ export interface MaterialItem {
   savedAt: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const MATERIALS_FILE = path.join(DATA_DIR, 'materials.json');
 const MATERIALS_DIR = path.join(DATA_DIR, 'materials');
 

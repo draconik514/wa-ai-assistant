@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { config } from '../config/env.js';
 
 export type ScheduleOverrideStatus = 'NORMAL' | 'MOVED' | 'ONLINE' | 'CANCELED';
 
@@ -18,7 +19,7 @@ export interface ScheduleItem {
   lastRemindedDate?: string | null;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const SCHEDULE_FILE = path.join(DATA_DIR, 'schedule.json');
 
 export const DAY_NAMES_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];

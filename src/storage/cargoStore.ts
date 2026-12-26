@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { config } from '../config/env.js';
 
 export type CargoRosterGroup = 'A' | 'B' | 'CADANGAN';
 export type CargoChannel = 'CARGO' | 'EXPRESS';
@@ -132,7 +133,7 @@ export function computeListFingerprint(text: string): string {
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 24);
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const CARGO_FILE = path.join(DATA_DIR, 'cargo.json');
 
 function getTodayMakassar(): string {
@@ -238,7 +239,7 @@ function createDefaultData(): CargoData {
       respectAnnounceLock: true,
       pricePerPerson: 7000,
       maxShiftsPerDay: 1,
-      maxNamesPerReply: 5,
+      maxNamesPerReply: config.instance.defaultMaxNames,
       activeRosterGroup: 'A',
       rotationMode: 'AUTO_WEEKLY',
       typingDelayMinSec: 2,
@@ -265,13 +266,15 @@ function createDefaultData(): CargoData {
       expressKnownAdmins: [],
     },
     aiAccounts: createDefaultAiAccounts(),
-    roster: [
-      { id: 'c_ex_1', name: 'Ajid', group: 'A', channel: 'CARGO', active: true, notes: 'Adik (contoh - bisa diedit/hapus)', createdAt: now },
-      { id: 'c_ex_2', name: 'Ruslan', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_3', name: 'Ruslin', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_4', name: 'Abe', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-      { id: 'c_ex_5', name: 'Radit', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
-    ],
+    roster: config.instance.cargoOnlyMode
+      ? []
+      : [
+          { id: 'c_ex_1', name: 'Ajid', group: 'A', channel: 'CARGO', active: true, notes: 'Adik (contoh - bisa diedit/hapus)', createdAt: now },
+          { id: 'c_ex_2', name: 'Ruslan', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+          { id: 'c_ex_3', name: 'Ruslin', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+          { id: 'c_ex_4', name: 'Abe', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+          { id: 'c_ex_5', name: 'Radit', group: 'A', channel: 'CARGO', active: true, notes: 'Contoh - bisa diedit/hapus', createdAt: now },
+        ],
     shiftLogs: [],
     activityLogs: [],
     repliedMsgIds: [],

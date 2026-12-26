@@ -9,7 +9,7 @@ export interface CurrentActivity {
   endTimeLabel: string;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const DATA_DIR = config.instance.dataDir;
 const ACTIVITY_FILE = path.join(DATA_DIR, 'activity.json');
 
 export class ActivityStore {
