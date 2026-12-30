@@ -259,6 +259,48 @@ export function applyPersonAmountToShift(
   return true;
 }
 
+export function removePersonFromShiftLog(
+  log: CargoShiftLog,
+  personName: string
+): { changed: boolean; isEmpty: boolean } {
+  const key = personName.trim().toLowerCase();
+  if (!key) return { changed: false, isEmpty: false };
+
+  const names = Array.isArray(log.names) ? log.names : [];
+  const nextNames = names.filter((n) => n.trim().toLowerCase() !== key);
+  if (nextNames.length === names.length) {
+    return { changed: false, isEmpty: false };
+  }
+
+  const prevBreakdown = getShiftPaymentBreakdown(log);
+  log.names = nextNames;
+  if (Array.isArray(log.paidNames)) {
+    log.paidNames = log.paidNames.filter((n) => n.trim().toLowerCase() !== key);
+  }
+
+  if (nextNames.length === 0) {
+    log.personAmounts = {};
+    log.totalAmount = 0;
+    return { changed: true, isEmpty: true };
+  }
+
+  const nextAmounts: Record<string, number> = {};
+  let nextTotal = 0;
+  for (const n of nextNames) {
+    const nKey = n.trim().toLowerCase();
+    const amt = prevBreakdown.amountsByKey[nKey] ?? prevBreakdown.unitAmount;
+    nextAmounts[nKey] = amt;
+    nextTotal += amt;
+  }
+  log.personAmounts = nextAmounts;
+  log.totalAmount = nextTotal;
+
+  if (Array.isArray(log.paidNames) && log.paidNames.length >= nextNames.length) {
+    log.status = 'LUNAS';
+  }
+  return { changed: true, isEmpty: false };
+}
+
 export function applyPersonPaidToShift(log: CargoShiftLog, personName: string, paid = true): boolean {
   const key = personName.trim().toLowerCase();
   if (!key) return false;
@@ -997,6 +1039,24 @@ export class CargoStore {
     return log;
   }
 
+  /** Hapus 1 nama pekerja dari shift ini & hitung ulang totalAmount; hapus shift jika kosong */
+  public removePersonFromShift(
+    id: string,
+    personName: string
+  ): { ok: boolean; deletedShift: boolean; shift?: CargoShiftLog } {
+    const log = this.data.shiftLogs.find((s) => s.id === id);
+    if (!log) return { ok: false, deletedShift: false };
+    const res = removePersonFromShiftLog(log, personName);
+    if (!res.changed) return { ok: false, deletedShift: false };
+    if (res.isEmpty) {
+      this.data.shiftLogs = this.data.shiftLogs.filter((s) => s.id !== id);
+      this.save();
+      return { ok: true, deletedShift: true };
+    }
+    this.save();
+    return { ok: true, deletedShift: false, shift: log };
+  }
+
   /** Edit nominal bayaran 1 pekerja pada shift ini & hitung ulang totalAmount otomatis */
   public updateShiftPersonAmount(
     id: string,
@@ -1098,6 +1158,37 @@ export class CargoStore {
     this.data.personLedger.unshift(entry);
     if (this.data.personLedger.length > 500) {
       this.data.personLedger = this.data.personLedger.slice(0, 500);
+    }
+    this.save();
+    return entry;
+  }
+
+  public updateLedgerEntry(
+    id: string,
+    patch: {
+      personName?: string;
+      type?: 'DEBT' | 'PAYMENT';
+      amount?: number;
+      notes?: string;
+      dateStr?: string;
+    }
+  ): CargoPersonLedgerEntry | null {
+    const entry = (this.data.personLedger || []).find((e) => e.id === id);
+    if (!entry) return null;
+    if (typeof patch.personName === 'string' && patch.personName.trim()) {
+      entry.personName = patch.personName.trim();
+    }
+    if (patch.type === 'DEBT' || patch.type === 'PAYMENT') {
+      entry.type = patch.type;
+    }
+    if (patch.amount !== undefined && Number.isFinite(Number(patch.amount)) && Number(patch.amount) > 0) {
+      entry.amount = Math.round(Number(patch.amount));
+    }
+    if (typeof patch.notes === 'string') {
+      entry.notes = patch.notes.trim() || undefined;
+    }
+    if (typeof patch.dateStr === 'string' && patch.dateStr.trim()) {
+      entry.dateStr = patch.dateStr.trim();
     }
     this.save();
     return entry;

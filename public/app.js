@@ -1328,7 +1328,9 @@ function renderCargo() {
                     <div class="mono" style="font-size:15px; font-weight:700; color:#6ee7b7;">${fmtRp(pAmt)}</div>
                     <div class="muted mono" style="font-size:11px;">${esc(periodLabel)} (${pCnt} shift)</div>
                   </div>
-                  <button type="button" class="btn-indigo btn-sm" data-person="${esc(p.name)}" onclick="openCargoPersonModal(this.dataset.person)">Edit / Atur</button>
+                  <button type="button" class="btn-amber btn-sm" data-person="${esc(p.name)}" onclick="openCargoPersonModal(this.dataset.person, 'DEBT')">+ Utang</button>
+                  <button type="button" class="btn-green btn-sm" data-person="${esc(p.name)}" onclick="openCargoPersonModal(this.dataset.person, 'PAYMENT')">+ Bayar</button>
+                  <button type="button" class="btn-indigo btn-sm" data-person="${esc(p.name)}" onclick="openCargoPersonModal(this.dataset.person)">Edit / Hapus</button>
                   ${
                     pm.pendingAmount > 0
                       ? `<button type="button" class="btn-green btn-sm" data-person="${esc(p.name)}" onclick="payCargoPerson(this.dataset.person, true)">Lunaskan ${fmtRp(pm.pendingAmount)}</button>`
@@ -1362,7 +1364,10 @@ function renderCargo() {
                   </div>
                   ${l.notes ? `<div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(l.notes)}</div>` : ''}
                 </div>
-                <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+                <div style="display:flex; gap:6px;">
+                  <button type="button" class="btn-indigo btn-sm" data-person="${esc(l.personName)}" onclick="openCargoPersonModal(this.dataset.person)">Edit</button>
+                  <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+                </div>
               </div>`;
             })
             .join('');
@@ -2054,12 +2059,18 @@ function refreshOpenCargoModals() {
   }
 }
 
-function openCargoPersonModal(personName) {
+function openCargoPersonModal(personName, initialType = 'DEBT') {
   activeModalPersonName = personName;
   const titleEl = document.getElementById('cargoPersonModalTitle');
-  if (titleEl) titleEl.textContent = `Kelola Harga, Shift & Utang — ${personName}`;
-  renderCargoPersonModalBody();
+  if (titleEl) titleEl.textContent = `Kelola Harga, Utang & Bayaran — ${personName}`;
+  renderCargoPersonModalBody(initialType);
   document.getElementById('cargoPersonModal')?.classList.remove('hidden');
+  setTimeout(() => {
+    const amtEl = document.getElementById('pmLedgerAmount');
+    if (amtEl && (initialType === 'DEBT' || initialType === 'PAYMENT' || initialType === 'SHIFT')) {
+      amtEl.focus();
+    }
+  }, 40);
 }
 
 function closeCargoPersonModal() {
@@ -2067,7 +2078,22 @@ function closeCargoPersonModal() {
   document.getElementById('cargoPersonModal')?.classList.add('hidden');
 }
 
-function renderCargoPersonModalBody() {
+function onPmActionTypeChange() {
+  const type = document.getElementById('pmLedgerType')?.value || 'DEBT';
+  const shiftOpts = document.getElementById('pmShiftExtraFields');
+  const notesEl = document.getElementById('pmLedgerNotes');
+  const amtEl = document.getElementById('pmLedgerAmount');
+  if (shiftOpts) shiftOpts.classList.toggle('hidden', type !== 'SHIFT');
+  if (notesEl) notesEl.classList.toggle('hidden', type === 'SHIFT');
+  if (amtEl) {
+    amtEl.placeholder = type === 'SHIFT' ? 'Tarif Rp' : 'Nominal (Rp)';
+    if (type === 'SHIFT' && !amtEl.value) {
+      amtEl.value = document.getElementById('pmCustomPriceInput')?.value || '7000';
+    }
+  }
+}
+
+function renderCargoPersonModalBody(initialType = 'DEBT') {
   const bodyEl = document.getElementById('cargoPersonModalBody');
   const fleet = appState?.cargo?.fleet;
   if (!bodyEl || !fleet || !activeModalPersonName) return;
@@ -2077,6 +2103,7 @@ function renderCargoPersonModalBody() {
   const defaultPrice = fleet.defaultPricePerPerson ?? 7000;
   const hasCustom = Object.prototype.hasOwnProperty.call(fleet.personPrices || {}, key);
   const currentRate = hasCustom ? Number(fleet.personPrices[key]) : defaultPrice;
+  const instList = fleet.instances || [];
 
   const personShifts = (fleet.shifts || []).filter((s) =>
     (s.names || []).some((n) => n.trim().toLowerCase() === key)
@@ -2102,7 +2129,7 @@ function renderCargoPersonModalBody() {
             const isPaid = s.status === 'LUNAS' || (Array.isArray(s.paidNames) && s.paidNames.some((n) => n.trim().toLowerCase() === key));
             const instId = s.instanceId || 'utama';
             return `<div class="cargo-edit-row">
-              <div style="flex:1; min-width:190px;">
+              <div style="flex:1; min-width:170px;">
                 <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                   <span class="badge badge-MEDIUM" style="font-size:10px;">${esc(s.instanceName || 'Utama')}</span>
                   <span class="badge ${s.channel === 'EXPRESS' ? 'badge-HIGH' : 'badge-LOW'}" style="font-size:10px;">${esc(s.channel || 'CARGO')}</span>
@@ -2110,10 +2137,11 @@ function renderCargoPersonModalBody() {
                 </div>
                 <div class="muted" style="font-size:11px; margin-top:2px;">Status shift: ${esc(s.status)} • Total shift: ${fmtRp(s.totalAmount)}</div>
               </div>
-              <div style="display:flex; gap:6px; align-items:center;">
-                <input type="number" min="0" step="500" id="pmShiftAmt_${esc(s.id)}" value="${curAmt}" style="width:105px; margin:0; padding:5px 8px;" />
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                <input type="number" min="0" step="500" id="pmShiftAmt_${esc(s.id)}" value="${curAmt}" style="width:95px; margin:0; padding:5px 8px;" />
                 <button type="button" class="btn-primary btn-sm" onclick="savePersonShiftAmountFromModal('${esc(s.id)}', '${esc(instId)}')">Simpan</button>
                 <button type="button" class="btn-sm ${isPaid ? 'btn-amber' : 'btn-green'}" onclick="togglePersonShiftPaidFromModal('${esc(s.id)}', '${esc(instId)}', ${!isPaid})">${isPaid ? '✓ Lunas' : 'Lunaskan'}</button>
+                <button type="button" class="btn-red btn-sm" onclick="removePersonFromShiftModal('${esc(s.id)}', '${esc(instId)}')" title="Hapus ${esc(activeModalPersonName)} dari shift ini">Hapus</button>
               </div>
             </div>`;
           })
@@ -2124,25 +2152,75 @@ function renderCargoPersonModalBody() {
       ? '<div class="muted" style="font-size:12px;">Belum ada catatan utang atau bayaran manual.</div>'
       : personLedger
           .map((l) => {
-            const isPay = l.type === 'PAYMENT';
             return `<div class="cargo-edit-row">
-              <div>
-                <span class="badge ${isPay ? 'badge-LOW' : 'badge-HIGH'}">${isPay ? '💵 BAYAR' : '💸 UTANG'}</span>
-                <strong class="mono" style="margin-left:6px;">${fmtRp(l.amount)}</strong>
-                <span class="muted mono" style="font-size:11px; margin-left:6px;">${esc(l.dateStr)}</span>
-                ${l.notes ? `<span class="muted" style="font-size:11.5px; margin-left:6px;">— ${esc(l.notes)}</span>` : ''}
+              <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; flex:1;">
+                <select id="pmLedType_${esc(l.id)}" style="width:auto; margin:0; padding:4px 6px; font-size:11.5px;">
+                  <option value="DEBT" ${l.type === 'DEBT' ? 'selected' : ''}>💸 UTANG</option>
+                  <option value="PAYMENT" ${l.type === 'PAYMENT' ? 'selected' : ''}>💵 BAYAR</option>
+                </select>
+                <input type="number" min="1" step="500" id="pmLedAmt_${esc(l.id)}" value="${l.amount}" style="width:95px; margin:0; padding:4px 8px;" />
+                <input id="pmLedNotes_${esc(l.id)}" value="${esc(l.notes || '')}" placeholder="Catatan..." style="flex:1; min-width:110px; margin:0; padding:4px 8px;" />
+                <span class="muted mono" style="font-size:11px;">${esc(l.dateStr)}</span>
               </div>
-              <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+              <div style="display:flex; gap:6px;">
+                <button type="button" class="btn-primary btn-sm" onclick="saveLedgerEditFromModal('${esc(l.id)}')">Simpan</button>
+                <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+              </div>
             </div>`;
           })
           .join('');
 
+  const instOptions = instList
+    .map((i) => `<option value="${esc(i.id)}">${esc(i.name)} (:${i.port})</option>`)
+    .join('');
+
   bodyEl.innerHTML = `
     ${summaryHtml}
     <div class="cargo-modal-section">
-      <h4>1. Tarif Khusus per List (Otomatis untuk List Berikutnya)</h4>
+      <h4>1. Tambah Utang, Bayaran, atau List Shift Baru</h4>
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <input type="number" id="pmCustomPriceInput" min="0" step="500" value="${currentRate}" style="width:140px; margin:0;" />
+        <select id="pmLedgerType" onchange="onPmActionTypeChange()" style="width:auto; margin:0;">
+          <option value="DEBT" ${initialType === 'DEBT' ? 'selected' : ''}>💸 + Utang / Kasbon</option>
+          <option value="PAYMENT" ${initialType === 'PAYMENT' ? 'selected' : ''}>💵 + Bayaran / Cicilan</option>
+          <option value="SHIFT" ${initialType === 'SHIFT' ? 'selected' : ''}>📋 + Tambah List Shift</option>
+        </select>
+        <input type="number" id="pmLedgerAmount" min="0" step="500" placeholder="Nominal (Rp)" style="width:125px; margin:0;" />
+        <input id="pmLedgerNotes" placeholder="Catatan (opsional)" style="flex:1; min-width:130px; margin:0;" />
+        <button type="button" class="btn-green btn-sm" onclick="submitPersonModalLedger()">+ Simpan</button>
+      </div>
+      <div id="pmShiftExtraFields" class="${initialType === 'SHIFT' ? '' : 'hidden'}" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+        <select id="pmShiftInst" style="width:auto; margin:0;">${instOptions}</select>
+        <select id="pmShiftChannel" style="width:auto; margin:0;">
+          <option value="CARGO">Cargo</option>
+          <option value="EXPRESS">Express</option>
+        </select>
+        <select id="pmShiftLabel" style="width:auto; margin:0;">
+          <option value="Pagi">Shift Pagi</option>
+          <option value="Malam">Shift Malam</option>
+          <option value="Express">Express</option>
+          <option value="Manual">Manual</option>
+        </select>
+        <select id="pmShiftStatus" style="width:auto; margin:0;">
+          <option value="TERKONFIRMASI">Belum Lunas</option>
+          <option value="LUNAS">Sudah Lunas</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="cargo-modal-section">
+      <h4>2. Daftar List Shift (${personShifts.length} shift) — Edit Nominal / Hapus dari List</h4>
+      <div style="max-height:220px; overflow-y:auto;">${shiftsHtml}</div>
+    </div>
+
+    <div class="cargo-modal-section">
+      <h4>3. Edit &amp; Hapus Utang / Bayaran Manual (${personLedger.length})</h4>
+      <div style="max-height:180px; overflow-y:auto;">${ledgerHtml}</div>
+    </div>
+
+    <div class="cargo-modal-section" style="margin-bottom:0;">
+      <h4>4. Tarif Khusus per List (Otomatis untuk List Berikutnya)</h4>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <input type="number" id="pmCustomPriceInput" min="0" step="500" value="${currentRate}" style="width:130px; margin:0;" />
         <label class="cargo-check-inline">
           <input type="checkbox" id="pmApplyToUnpaid" checked />
           <span>Terapkan ke shift belum lunas</span>
@@ -2151,30 +2229,8 @@ function renderCargoPersonModalBody() {
         ${hasCustom ? `<button type="button" class="btn-ghost btn-sm" onclick="savePersonModalPrice(true)">Reset Default (${fmtRp(defaultPrice)})</button>` : ''}
       </div>
     </div>
-
-    <div class="cargo-modal-section">
-      <h4>2. Tambah Utang atau Bayaran / Cicilan</h4>
-      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-        <select id="pmLedgerType" style="width:auto; margin:0;">
-          <option value="DEBT">💸 + Utang / Kasbon</option>
-          <option value="PAYMENT">💵 + Bayaran / Cicilan</option>
-        </select>
-        <input type="number" id="pmLedgerAmount" min="1" step="500" placeholder="Nominal (Rp)" style="width:130px; margin:0;" />
-        <input id="pmLedgerNotes" placeholder="Catatan (opsional)" style="flex:1; min-width:140px; margin:0;" />
-        <button type="button" class="btn-green btn-sm" onclick="submitPersonModalLedger()">+ Catat</button>
-      </div>
-    </div>
-
-    <div class="cargo-modal-section">
-      <h4>3. Edit Bayaran per Shift (${personShifts.length} shift)</h4>
-      <div style="max-height:220px; overflow-y:auto;">${shiftsHtml}</div>
-    </div>
-
-    <div class="cargo-modal-section" style="margin-bottom:0;">
-      <h4>4. Riwayat Utang &amp; Bayaran Manual (${personLedger.length})</h4>
-      <div style="max-height:160px; overflow-y:auto;">${ledgerHtml}</div>
-    </div>
   `;
+  onPmActionTypeChange();
 }
 
 async function savePersonModalPrice(clear = false) {
@@ -2209,11 +2265,40 @@ async function submitPersonModalLedger() {
   const type = document.getElementById('pmLedgerType')?.value || 'DEBT';
   const amount = Number(document.getElementById('pmLedgerAmount')?.value);
   const notes = document.getElementById('pmLedgerNotes')?.value?.trim() || '';
-  if (!Number.isFinite(amount) || amount <= 0) {
-    showToast('Nominal harus lebih dari 0.', 'error');
-    return;
-  }
+
   try {
+    if (type === 'SHIFT') {
+      if (!Number.isFinite(amount) || amount < 0) {
+        showToast('Nominal tarif shift harus >= 0.', 'error');
+        return;
+      }
+      const instanceId = document.getElementById('pmShiftInst')?.value || undefined;
+      const channel = document.getElementById('pmShiftChannel')?.value || 'CARGO';
+      const shiftLabel = document.getElementById('pmShiftLabel')?.value || 'Manual';
+      const status = document.getElementById('pmShiftStatus')?.value || 'TERKONFIRMASI';
+      const res = await api('/api/cargo/shifts', {
+        method: 'POST',
+        body: JSON.stringify({
+          names: [activeModalPersonName],
+          channel,
+          shiftLabel,
+          rosterGroup: 'CUSTOM',
+          status,
+          pricePerPerson: amount,
+          instanceId,
+        }),
+      });
+      if (appState) appState.cargo = res.cargo;
+      renderCargo();
+      renderCargoPersonModalBody('SHIFT');
+      showToast(`List shift baru untuk ${activeModalPersonName} (${fmtRp(amount)}) ditambahkan!`, 'success');
+      return;
+    }
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('Nominal harus lebih dari 0.', 'error');
+      return;
+    }
     const res = await api('/api/cargo/ledger', {
       method: 'POST',
       body: JSON.stringify({
@@ -2226,13 +2311,51 @@ async function submitPersonModalLedger() {
     });
     if (appState) appState.cargo = res.cargo;
     renderCargo();
-    renderCargoPersonModalBody();
+    renderCargoPersonModalBody(type);
     showToast(
       type === 'PAYMENT' ? `Bayaran ${fmtRp(amount)} tercatat!` : `Utang ${fmtRp(amount)} tercatat!`,
       'success'
     );
   } catch (err) {
-    showToast(err.message || 'Gagal mencatat ke ledger', 'error');
+    showToast(err.message || 'Gagal menyimpan data', 'error');
+  }
+}
+
+async function saveLedgerEditFromModal(ledgerId) {
+  const type = document.getElementById(`pmLedType_${ledgerId}`)?.value || 'DEBT';
+  const amount = Number(document.getElementById(`pmLedAmt_${ledgerId}`)?.value);
+  const notes = document.getElementById(`pmLedNotes_${ledgerId}`)?.value || '';
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showToast('Nominal harus lebih dari 0.', 'error');
+    return;
+  }
+  try {
+    const res = await api(`/api/cargo/ledger/${encodeURIComponent(ledgerId)}`, {
+      method: 'POST',
+      body: JSON.stringify({ type, amount, notes }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast('Catatan utang/bayaran diperbarui!', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal edit catatan', 'error');
+  }
+}
+
+async function removePersonFromShiftModal(shiftId, instanceId) {
+  if (!activeModalPersonName) return;
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/remove-person`, {
+      method: 'POST',
+      body: JSON.stringify({ personName: activeModalPersonName, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast(`${activeModalPersonName} dihapus dari shift ini.`, 'info');
+  } catch (err) {
+    showToast(err.message || 'Gagal hapus dari shift', 'error');
   }
 }
 
@@ -2320,9 +2443,10 @@ function renderCargoShiftEditModalBody() {
               <span class="badge ${isPaid ? 'badge-LOW' : 'badge-HIGH'}" style="font-size:10px; margin-left:6px;">${isPaid ? 'Lunas' : 'Belum'}</span>
             </div>
             <div style="display:flex; gap:6px; align-items:center;">
-              <input type="number" min="0" step="500" id="seAmt_${i}" value="${curAmt}" style="width:110px; margin:0; padding:5px 8px;" />
+              <input type="number" min="0" step="500" id="seAmt_${i}" value="${curAmt}" style="width:105px; margin:0; padding:5px 8px;" />
               <button type="button" class="btn-primary btn-sm" data-person="${esc(n)}" onclick="saveShiftEditRow('${esc(s.id)}', '${esc(instId)}', this.dataset.person, ${i})">Simpan</button>
               <button type="button" class="btn-sm ${isPaid ? 'btn-amber' : 'btn-green'}" data-person="${esc(n)}" onclick="toggleShiftEditPaid('${esc(s.id)}', '${esc(instId)}', this.dataset.person, ${!isPaid})">${isPaid ? 'Batal' : 'Lunas'}</button>
+              <button type="button" class="btn-red btn-sm" data-person="${esc(n)}" onclick="removePersonFromShiftEditModal('${esc(s.id)}', '${esc(instId)}', this.dataset.person)">Hapus</button>
             </div>
           </div>`;
         })
@@ -2363,6 +2487,26 @@ async function toggleShiftEditPaid(shiftId, instanceId, personName, paid) {
     showToast(paid ? `${personName} ditandai Lunas!` : `Lunas ${personName} dibatalkan.`, 'success');
   } catch (err) {
     showToast(err.message || 'Gagal ubah status bayar', 'error');
+  }
+}
+
+async function removePersonFromShiftEditModal(shiftId, instanceId, personName) {
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/remove-person`, {
+      method: 'POST',
+      body: JSON.stringify({ personName, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    if (res.deletedShift) {
+      closeCargoShiftEditModal();
+      showToast(`${personName} dihapus & shift kosong ikut dihapus.`, 'info');
+    } else {
+      renderCargoShiftEditModalBody();
+      showToast(`${personName} dihapus dari shift ini.`, 'info');
+    }
+  } catch (err) {
+    showToast(err.message || 'Gagal hapus dari shift', 'error');
   }
 }
 

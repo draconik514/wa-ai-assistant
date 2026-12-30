@@ -693,6 +693,34 @@ export class DashboardService {
           return;
         }
 
+        if (method === 'POST' && url.startsWith('/api/cargo/shifts/') && url.endsWith('/remove-person')) {
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          if (!personName) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama pekerja wajib diisi.' });
+            return;
+          }
+          const targetInstanceId = !config.instance.cargoOnlyMode && body?.instanceId
+            ? String(body.instanceId)
+            : undefined;
+          if (targetInstanceId) {
+            const result = await cargoFleetService.removePersonFromShiftOnInstance(
+              targetInstanceId,
+              id,
+              personName
+            );
+            this.sendJson(res, result.ok ? 200 : 404, { ...result, cargo: this.getCargoPayload() });
+            return;
+          }
+          const result = cargoStore.removePersonFromShift(id, personName);
+          this.sendJson(res, result.ok ? 200 : 404, {
+            ...result,
+            cargo: this.getCargoPayload(),
+          });
+          return;
+        }
+
         if (method === 'POST' && url === '/api/cargo/person-prices') {
           const body = await this.readJsonBody(req);
           const personPrices = cargoStore.setPersonPricesMap(body?.personPrices || {});
@@ -748,6 +776,28 @@ export class DashboardService {
             instanceId: body?.instanceId ? String(body.instanceId) : undefined,
           });
           this.sendJson(res, 201, { ok: true, entry, cargo: this.getCargoPayload() });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/cargo/ledger/')) {
+          if (config.instance.cargoOnlyMode) {
+            this.sendJson(res, 403, { ok: false, error: 'Hanya tersedia di dashboard Owner.' });
+            return;
+          }
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const updated = cargoStore.updateLedgerEntry(id, {
+            personName: body?.personName,
+            type: body?.type,
+            amount: body?.amount !== undefined ? Number(body.amount) : undefined,
+            notes: body?.notes,
+            dateStr: body?.dateStr,
+          });
+          this.sendJson(res, updated ? 200 : 404, {
+            ok: Boolean(updated),
+            entry: updated,
+            cargo: this.getCargoPayload(),
+          });
           return;
         }
 

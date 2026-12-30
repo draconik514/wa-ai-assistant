@@ -14,6 +14,7 @@ import {
   CargoShiftStatus,
   getShiftPaymentBreakdown,
   getTodayMakassar,
+  removePersonFromShiftLog,
 } from '../storage/cargoStore.js';
 import { cargoAiService } from './cargoAi.js';
 
@@ -975,6 +976,41 @@ class CargoFleetService {
       return applyPersonAmountToShift(log, personName, amount, paid);
     });
     return { ok, error: ok ? undefined : 'Shift atau nama tidak ditemukan.' };
+  }
+
+  public async removePersonFromShiftOnInstance(
+    instanceId: string | undefined,
+    shiftId: string,
+    personName: string
+  ): Promise<{ ok: boolean; deletedShift?: boolean; error?: string }> {
+    const inst = this.findInstance(instanceId);
+    if (!inst) return { ok: false, error: 'Akun instance tidak ditemukan.' };
+
+    if (inst.isCurrent) {
+      const res = cargoStore.removePersonFromShift(shiftId, personName);
+      return { ok: res.ok, deletedShift: res.deletedShift, error: res.ok ? undefined : 'Shift atau nama tidak ditemukan.' };
+    }
+
+    const remote = await this.callWorkerApi(inst, 'POST', `/api/cargo/shifts/${shiftId}/remove-person`, {
+      personName,
+    });
+    if (remote.reached) {
+      return { ok: remote.ok, deletedShift: remote.data?.deletedShift, error: remote.data?.error };
+    }
+
+    let deletedShift = false;
+    const ok = this.mutateDiskCargoJson(inst, (data) => {
+      const log = (data.shiftLogs || []).find((s) => s.id === shiftId);
+      if (!log) return false;
+      const res = removePersonFromShiftLog(log, personName);
+      if (!res.changed) return false;
+      if (res.isEmpty) {
+        deletedShift = true;
+        data.shiftLogs = (data.shiftLogs || []).filter((s) => s.id !== shiftId);
+      }
+      return true;
+    });
+    return { ok, deletedShift, error: ok ? undefined : 'Shift atau nama tidak ditemukan.' };
   }
 
   public async setPersonPriceAcrossFleet(

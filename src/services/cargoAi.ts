@@ -338,7 +338,20 @@ class CargoAiService {
 
     // 3b. Jalur Cepat 0ms (Instant Fast-Path) untuk format resmi admin yang 100% pasti terbuka,
     //     sehingga tidak menunggu antrean HTTP API eksternal saat semua bot merespons serentak!
+    //     Guard: jika sudah terisi >= 75% dari kuota (>= 10 nama) TANPA satupun baris kosong
+    //     dan tanpa kata ajakan sisa slot, anggap rekap final / tunggu AI cek (jangan asal tembak!).
+    const hasExplicitRemainingInvite = /(?:sisa|kurang|butuh|tinggal)\s*\d+\s*(?:orang|org|lagi|slot)|silahkan?\s*(?:lanjut|isi)/i.test(
+      messageText
+    );
+    const looksLikeFinalRecap =
+      struct.emptyLines === 0 &&
+      struct.neededCount !== null &&
+      struct.filledLines >= 10 &&
+      struct.filledLines / struct.neededCount >= 0.75 &&
+      !hasExplicitRemainingInvite;
+
     const isUnmistakableOpenTemplate =
+      !looksLikeFinalRecap &&
       struct.neededCount !== null &&
       struct.filledLines < struct.neededCount &&
       /(daftar\s+nama|(?:dibutuhkan|butuh)\s+\d{1,2}\s*(?:orang|org)|segera\s+list)/i.test(messageText) &&
@@ -442,6 +455,7 @@ Balas HANYA dalam JSON valid tanpa markdown:
 
     // 5. Fallback heuristic jika semua AI sedang tidak tersedia (ketat: hanya kalau jelas list kosong/kuota)
     const clearlyOpen =
+      !looksLikeFinalRecap &&
       hasStrongListStructure &&
       (struct.emptyLines >= 2 ||
         (struct.neededCount !== null && struct.filledLines < struct.neededCount && struct.hasListKeywords) ||
