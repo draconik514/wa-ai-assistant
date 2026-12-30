@@ -336,6 +336,31 @@ class CargoAiService {
       };
     }
 
+    // 3b. Jalur Cepat 0ms (Instant Fast-Path) untuk format resmi admin yang 100% pasti terbuka,
+    //     sehingga tidak menunggu antrean HTTP API eksternal saat semua bot merespons serentak!
+    const isUnmistakableOpenTemplate =
+      struct.neededCount !== null &&
+      struct.filledLines < struct.neededCount &&
+      /(daftar\s+nama|dibutuhkan\s+\d{1,2}\s*(?:orang|org))/i.test(messageText) &&
+      !/\?\s*$/.test(messageText.trim());
+
+    if (isUnmistakableOpenTemplate || struct.emptyLines >= 3) {
+      return {
+        intent: 'OPEN_LIST',
+        shiftLabel: struct.shiftLabel,
+        neededCount: struct.neededCount,
+        emptySlots: struct.emptyLines || null,
+        filledSlots: struct.filledLines || null,
+        confidence: 0.96,
+        reason:
+          struct.emptyLines >= 3
+            ? `Fast-Path: template ${struct.emptyLines} baris kosong terdeteksi.`
+            : `Fast-Path: pengumuman resmi admin butuh ${struct.neededCount} orang (${struct.filledLines} terisi).`,
+        shouldReply: true,
+        aiProvider: 'FAST_PATH',
+      };
+    }
+
     // 4. Gunakan AI (pool 2x Gemini + 2x Grok) untuk klasifikasi akurat agar tidak salah reply
     const prompt = `Kamu adalah classifier pesan WhatsApp untuk grup kerja freelance bongkar muat "${opts.groupName}".
 Tugasmu menentukan apakah pesan dari ADMIN ini adalah LIST KERJA KOSONG/TERBUKA yang boleh dibalas untuk mendaftarkan nama pekerja.

@@ -72,6 +72,7 @@ export class WhatsAppService {
   private sock: WASocket | null = null;
   private groupNameCache = new Map<string, string>();
   private groupMetadataCache = new Map<string, GroupMetadata>();
+  private groupMetaFetchedAt = new Map<string, number>();
   private sentMessageProtoCache = new Map<string, proto.IMessage>();
   private contactJidCache = new Map<string, string>();
   private savedContactNames = new Map<string, string>();
@@ -1043,6 +1044,7 @@ export class WhatsAppService {
     try {
       const meta = await this.sock.groupMetadata(groupJid);
       this.groupMetadataCache.set(groupJid, meta);
+      this.groupMetaFetchedAt.set(groupJid, Date.now());
       const name = meta.subject || 'Grup WhatsApp';
       this.groupNameCache.set(groupJid, name);
       return name;
@@ -1052,20 +1054,29 @@ export class WhatsAppService {
   }
 
   /**
-   * Ambil metadata grup terbaru untuk cek status kunci (announce-only) & daftar admin
+   * Ambil metadata grup dengan TTL cache 60 detik (event groups.update tetap update status kunci secara real-time),
+   * menghindari 3x download 788+ peserta saat list admin baru masuk sehingga respon jauh lebih cepat!
    */
-  public async getGroupMetaFresh(groupJid: string): Promise<GroupMetadata | null> {
+  public async getGroupMetaFresh(groupJid: string, force = false): Promise<GroupMetadata | null> {
+    const cached = this.groupMetadataCache.get(groupJid);
+    const fetchedAt = this.groupMetaFetchedAt.get(groupJid) || 0;
+    const isFresh = cached && Date.now() - fetchedAt < 60_000;
+    if (!force && isFresh) {
+      return cached;
+    }
+
     if (this.sock && this.connected) {
       try {
         const meta = await this.sock.groupMetadata(groupJid);
         this.groupMetadataCache.set(groupJid, meta);
+        this.groupMetaFetchedAt.set(groupJid, Date.now());
         if (meta.subject) this.groupNameCache.set(groupJid, meta.subject);
         return meta;
       } catch (err) {
         console.warn('[WhatsApp] Gagal fetch groupMetadata segar, pakai cache:', err);
       }
     }
-    return this.groupMetadataCache.get(groupJid) || null;
+    return cached || null;
   }
 
   private extractAdminsFromMeta(meta: GroupMetadata): CargoKnownAdmin[] {
@@ -1117,12 +1128,23 @@ export class WhatsAppService {
     const admins = this.extractAdminsFromMeta(meta);
     const announceLocked = Boolean(meta.announce);
 
-    cargoStore.updateGroupMetaSnapshot({
-      groupJid: params.groupJid,
-      subject: meta.subject || 'Grup Cargo',
-      announceLocked,
-      admins,
-    });
+    const cfg = cargoStore.getConfig();
+    const ch = cargoStore.detectChannel(meta.subject || '') || 'CARGO';
+    const prevCheckedAt = ch === 'EXPRESS' ? cfg.expressLastGroupCheckAt : cfg.lastGroupCheckAt;
+    const prevLocked = ch === 'EXPRESS' ? cfg.expressLastAnnounceLocked : cfg.lastAnnounceLocked;
+    const shouldWriteSnapshot =
+      prevLocked !== announceLocked ||
+      !prevCheckedAt ||
+      Date.now() - new Date(prevCheckedAt).getTime() > 60_000;
+
+    if (shouldWriteSnapshot) {
+      cargoStore.updateGroupMetaSnapshot({
+        groupJid: params.groupJid,
+        subject: meta.subject || 'Grup Cargo',
+        announceLocked,
+        admins,
+      });
+    }
 
     const senderParts = params.combinedJid
       .split(',')
