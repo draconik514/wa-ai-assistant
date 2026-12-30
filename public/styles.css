@@ -1888,9 +1888,54 @@ body {
   flex-wrap: wrap;
   justify-content: flex-end;
 }
+.cargo-ledger-form {
+  display: grid;
+  grid-template-columns: 1.2fr 1.2fr 0.9fr 1.3fr auto;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  align-items: center;
+}
+.cargo-ledger-form input,
+.cargo-ledger-form select {
+  margin: 0;
+}
+.cargo-modal-wide {
+  max-width: 680px;
+  width: min(94vw, 680px);
+  max-height: 88vh;
+  overflow-y: auto;
+}
+.cargo-modal-section {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.cargo-modal-section h4 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.cargo-edit-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+.cargo-edit-row:last-child {
+  border-bottom: none;
+}
 @media (max-width: 1100px) {
   .cargo-fleet-accounts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cargo-ledger-form {
+    grid-template-columns: 1fr 1fr;
   }
 }
 @media (max-width: 960px) {
@@ -1898,7 +1943,8 @@ body {
   .cargo-ai-grid,
   .cargo-sim-grid,
   .cargo-toggle-grid,
-  .cargo-fleet-accounts {
+  .cargo-fleet-accounts,
+  .cargo-ledger-form {
     grid-template-columns: 1fr;
   }
 }

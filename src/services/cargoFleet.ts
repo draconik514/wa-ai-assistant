@@ -3,11 +3,13 @@ import path from 'path';
 import crypto from 'crypto';
 import { config } from '../config/env.js';
 import {
+  applyPersonAmountToShift,
   applyPersonPaidToShift,
   cargoStore,
   CargoChannel,
   CargoData,
   CargoMember,
+  CargoPersonLedgerEntry,
   CargoShiftLog,
   CargoShiftStatus,
   getShiftPaymentBreakdown,
@@ -59,13 +61,20 @@ export interface CargoPersonAccountMetrics {
   monthAmount: number;
   monthCount: number;
   allTimeAmount: number;
+  shiftAmount: number;
+  shiftPaidAmount: number;
+  debtAmount: number;
+  manualPaidAmount: number;
   paidAmount: number;
   pendingAmount: number;
+  creditBalance: number;
 }
 
 export interface CargoPersonProfitSummary extends CargoPersonAccountMetrics {
   key: string;
   name: string;
+  customPrice: number | null;
+  effectivePrice: number;
   accounts: string[];
   byAccount: Record<string, CargoPersonAccountMetrics>;
   lastDateStr: string;
@@ -79,10 +88,14 @@ export interface CargoFleetShiftEntry extends CargoShiftLog {
   instancePort: number;
   paidAmount: number;
   pendingAmount: number;
+  amountsByKey: Record<string, number>;
 }
 
 export interface CargoFleetOverview {
   todayStr: string;
+  defaultPricePerPerson: number;
+  personPrices: Record<string, number>;
+  knownPeople: string[];
   instances: CargoFleetInstanceSummary[];
   totals: {
     todayIncome: number;
@@ -101,6 +114,7 @@ export interface CargoFleetOverview {
   };
   perPerson: CargoPersonProfitSummary[];
   shifts: CargoFleetShiftEntry[];
+  ledger: CargoPersonLedgerEntry[];
 }
 
 const BILLABLE_STATUSES: CargoShiftStatus[] = ['TERKIRIM', 'TERKONFIRMASI', 'LUNAS'];
@@ -280,44 +294,125 @@ class CargoFleetService {
     }
   }
 
+  private emptyMetrics(): CargoPersonAccountMetrics {
+    return {
+      cargoCount: 0,
+      expressCount: 0,
+      totalShifts: 0,
+      todayAmount: 0,
+      todayCount: 0,
+      weekAmount: 0,
+      weekCount: 0,
+      monthAmount: 0,
+      monthCount: 0,
+      allTimeAmount: 0,
+      shiftAmount: 0,
+      shiftPaidAmount: 0,
+      debtAmount: 0,
+      manualPaidAmount: 0,
+      paidAmount: 0,
+      pendingAmount: 0,
+      creditBalance: 0,
+    };
+  }
+
+  private finalizeMetrics(m: CargoPersonAccountMetrics) {
+    const totalCharge = m.shiftAmount + m.debtAmount;
+    const totalPaidRaw = m.shiftPaidAmount + m.manualPaidAmount;
+    m.allTimeAmount = totalCharge;
+    m.paidAmount = Math.min(totalCharge, totalPaidRaw);
+    m.pendingAmount = Math.max(0, totalCharge - totalPaidRaw);
+    m.creditBalance = Math.max(0, totalPaidRaw - totalCharge);
+  }
+
   public getOverview(): CargoFleetOverview {
     const today = getTodayMakassar();
     const nowMs = Date.now();
     const weekAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
     const monthPrefix = today.slice(0, 7);
 
+    const basePrice = Number(cargoStore.getConfig().pricePerPerson ?? 7000);
+    const personPrices = cargoStore.getPersonPrices();
+    const ledger = cargoStore.getLedger();
+
     const descriptors = this.discoverInstances();
     const instances: CargoFleetInstanceSummary[] = [];
     const personMap = new Map<string, CargoPersonProfitSummary>();
     const allShifts: CargoFleetShiftEntry[] = [];
+    const knownPeopleMap = new Map<string, string>();
 
-    let totalTodayIncome = 0;
-    let totalWeekIncome = 0;
-    let totalMonthIncome = 0;
-    let totalAllTimeIncome = 0;
-    let totalPaidIncome = 0;
-    let totalPendingIncome = 0;
+    const registerKnownName = (rawName: string) => {
+      const clean = String(rawName || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!knownPeopleMap.has(key)) knownPeopleMap.set(key, clean);
+    };
+
+    const ensurePerson = (rawName: string, accountName?: string): CargoPersonProfitSummary => {
+      const cleanName = String(rawName || '').trim();
+      const key = cleanName.toLowerCase();
+      registerKnownName(cleanName);
+      let entry = personMap.get(key);
+      if (!entry) {
+        const hasCustom = Object.prototype.hasOwnProperty.call(personPrices, key);
+        const customPrice = hasCustom ? Number(personPrices[key]) : null;
+        entry = {
+          ...this.emptyMetrics(),
+          key,
+          name: cleanName,
+          customPrice,
+          effectivePrice: customPrice !== null ? customPrice : basePrice,
+          accounts: accountName ? [accountName] : [],
+          byAccount: {},
+          lastDateStr: '',
+          lastChannel: 'CARGO',
+          lastAccount: accountName || 'Utama',
+        };
+        personMap.set(key, entry);
+      } else if (accountName && !entry.accounts.includes(accountName)) {
+        entry.accounts.push(accountName);
+      }
+      return entry;
+    };
+
     let totalPotentialDaily = 0;
     let totalTodayShifts = 0;
     let totalTodayCargoShifts = 0;
     let totalTodayExpressShifts = 0;
     let totalShiftsAll = 0;
 
+    const instStatsAccumulator = new Map<
+      string,
+      {
+        todayIncome: number;
+        weekIncome: number;
+        monthIncome: number;
+        allTimeIncome: number;
+        todayShifts: number;
+        todayCargoShifts: number;
+        todayExpressShifts: number;
+        billableShiftCount: number;
+      }
+    >();
+
     for (const inst of descriptors) {
       const { exists, data } = this.readInstanceData(inst);
       const cfg = (data.config || {}) as Partial<CargoData['config']>;
       const rawShifts = Array.isArray(data.shiftLogs) ? data.shiftLogs : [];
+      for (const m of data.roster || []) {
+        registerKnownName(m.name);
+      }
 
-      let todayIncome = 0;
-      let weekIncome = 0;
-      let monthIncome = 0;
-      let allTimeIncome = 0;
-      let paidIncome = 0;
-      let pendingIncome = 0;
-      let todayShifts = 0;
-      let todayCargoShifts = 0;
-      let todayExpressShifts = 0;
-      let billableShiftCount = 0;
+      const accStat = {
+        todayIncome: 0,
+        weekIncome: 0,
+        monthIncome: 0,
+        allTimeIncome: 0,
+        todayShifts: 0,
+        todayCargoShifts: 0,
+        todayExpressShifts: 0,
+        billableShiftCount: 0,
+      };
 
       for (const s of rawShifts) {
         const ch: CargoChannel = s.channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
@@ -331,10 +426,11 @@ class CargoFleetService {
           instancePort: inst.port,
           paidAmount: breakdown.paidAmount,
           pendingAmount: breakdown.pendingAmount,
+          amountsByKey: breakdown.amountsByKey,
         });
 
         if (!BILLABLE_STATUSES.includes(s.status)) continue;
-        billableShiftCount += 1;
+        accStat.billableShiftCount += 1;
 
         const amt = Number(s.totalAmount) || 0;
         const ts = new Date(s.timestamp).getTime();
@@ -349,81 +445,30 @@ class CargoFleetService {
         const isWeek = Number.isFinite(ts) && ts >= weekAgoMs;
         const isMonth = dateStr.startsWith(monthPrefix);
 
-        allTimeIncome += amt;
+        accStat.allTimeIncome += amt;
         if (isToday) {
-          todayIncome += amt;
-          todayShifts += 1;
-          if (ch === 'EXPRESS') todayExpressShifts += 1;
-          else todayCargoShifts += 1;
+          accStat.todayIncome += amt;
+          accStat.todayShifts += 1;
+          if (ch === 'EXPRESS') accStat.todayExpressShifts += 1;
+          else accStat.todayCargoShifts += 1;
         }
-        if (isWeek) weekIncome += amt;
-        if (isMonth) monthIncome += amt;
+        if (isWeek) accStat.weekIncome += amt;
+        if (isMonth) accStat.monthIncome += amt;
 
-        paidIncome += breakdown.paidAmount;
-        pendingIncome += breakdown.pendingAmount;
-
-        // Agregasi keuntungan per nama orang
         const names = Array.isArray(s.names) ? s.names : [];
-        names.forEach((rawName, idx) => {
+        for (const rawName of names) {
           const cleanName = String(rawName || '').trim();
-          if (!cleanName) return;
+          if (!cleanName) continue;
           const key = cleanName.toLowerCase();
-          // Bagikan sisa pembulatan (jika ada) ke item pertama agar total per-orang = total shift
-          const share =
-            names.length > 0
-              ? idx === 0
-                ? amt - breakdown.unitAmount * (names.length - 1)
-                : breakdown.unitAmount
-              : 0;
+          const share = breakdown.amountsByKey[key] ?? breakdown.unitAmount;
           const isPersonPaid = s.status === 'LUNAS' || breakdown.paidSet.has(key);
 
-          let entry = personMap.get(key);
-          if (!entry) {
-            entry = {
-              key,
-              name: cleanName,
-              accounts: [inst.name],
-              byAccount: {},
-              cargoCount: 0,
-              expressCount: 0,
-              totalShifts: 0,
-              todayAmount: 0,
-              todayCount: 0,
-              weekAmount: 0,
-              weekCount: 0,
-              monthAmount: 0,
-              monthCount: 0,
-              allTimeAmount: 0,
-              paidAmount: 0,
-              pendingAmount: 0,
-              lastDateStr: dateStr,
-              lastChannel: ch,
-              lastAccount: inst.name,
-            };
-            personMap.set(key, entry);
-          }
-
-          if (!entry.accounts.includes(inst.name)) {
-            entry.accounts.push(inst.name);
-          }
+          const entry = ensurePerson(cleanName, inst.name);
           if (!entry.byAccount[inst.id]) {
-            entry.byAccount[inst.id] = {
-              cargoCount: 0,
-              expressCount: 0,
-              totalShifts: 0,
-              todayAmount: 0,
-              todayCount: 0,
-              weekAmount: 0,
-              weekCount: 0,
-              monthAmount: 0,
-              monthCount: 0,
-              allTimeAmount: 0,
-              paidAmount: 0,
-              pendingAmount: 0,
-            };
+            entry.byAccount[inst.id] = this.emptyMetrics();
           }
 
-          const addToMetrics = (m: CargoPersonAccountMetrics) => {
+          const addShiftMetrics = (m: CargoPersonAccountMetrics) => {
             if (ch === 'EXPRESS') m.expressCount += 1;
             else m.cargoCount += 1;
             m.totalShifts += 1;
@@ -439,26 +484,35 @@ class CargoFleetService {
               m.monthAmount += share;
               m.monthCount += 1;
             }
-            m.allTimeAmount += share;
-            if (isPersonPaid) m.paidAmount += share;
-            else m.pendingAmount += share;
+            m.shiftAmount += share;
+            if (isPersonPaid) m.shiftPaidAmount += share;
           };
 
-          addToMetrics(entry);
-          addToMetrics(entry.byAccount[inst.id]);
+          addShiftMetrics(entry);
+          addShiftMetrics(entry.byAccount[inst.id]);
 
-          if (dateStr > entry.lastDateStr) {
+          if (dateStr >= entry.lastDateStr) {
             entry.lastDateStr = dateStr;
             entry.lastChannel = ch;
             entry.lastAccount = inst.name;
           }
-        });
+        }
       }
+
+      instStatsAccumulator.set(inst.id, accStat);
 
       const activeCargoNames = exists ? getActiveRosterNamesForData(data, 'CARGO', today) : [];
       const activeExpressNames = exists ? getActiveRosterNamesForData(data, 'EXPRESS', today) : [];
-      const pricePerPerson = Number(cfg.pricePerPerson ?? 7000);
-      const potentialDaily = (activeCargoNames.length + activeExpressNames.length) * pricePerPerson;
+      const pricePerPerson = Number(cfg.pricePerPerson ?? basePrice);
+      const calcRosterTotal = (list: string[]) =>
+        list.reduce((sum, n) => {
+          const k = n.trim().toLowerCase();
+          const p = Object.prototype.hasOwnProperty.call(personPrices, k)
+            ? Number(personPrices[k])
+            : pricePerPerson;
+          return sum + (Number.isFinite(p) && p >= 0 ? p : pricePerPerson);
+        }, 0);
+      const potentialDaily = calcRosterTotal(activeCargoNames) + calcRosterTotal(activeExpressNames);
 
       instances.push({
         id: inst.id,
@@ -469,32 +523,139 @@ class CargoFleetService {
         cargoEnabled: Boolean(cfg.enabled),
         expressEnabled: Boolean(cfg.expressEnabled),
         pricePerPerson,
-        todayIncome,
-        weekIncome,
-        monthIncome,
-        allTimeIncome,
-        paidIncome,
-        pendingIncome,
-        todayShifts,
-        todayCargoShifts,
-        todayExpressShifts,
-        totalShifts: billableShiftCount,
+        todayIncome: accStat.todayIncome,
+        weekIncome: accStat.weekIncome,
+        monthIncome: accStat.monthIncome,
+        allTimeIncome: accStat.allTimeIncome,
+        paidIncome: 0,
+        pendingIncome: 0,
+        todayShifts: accStat.todayShifts,
+        todayCargoShifts: accStat.todayCargoShifts,
+        todayExpressShifts: accStat.todayExpressShifts,
+        totalShifts: accStat.billableShiftCount,
         potentialDaily,
         activeCargoNames,
         activeExpressNames,
       });
 
-      totalTodayIncome += todayIncome;
-      totalWeekIncome += weekIncome;
-      totalMonthIncome += monthIncome;
-      totalAllTimeIncome += allTimeIncome;
-      totalPaidIncome += paidIncome;
-      totalPendingIncome += pendingIncome;
       totalPotentialDaily += potentialDaily;
-      totalTodayShifts += todayShifts;
-      totalTodayCargoShifts += todayCargoShifts;
-      totalTodayExpressShifts += todayExpressShifts;
-      totalShiftsAll += billableShiftCount;
+      totalTodayShifts += accStat.todayShifts;
+      totalTodayCargoShifts += accStat.todayCargoShifts;
+      totalTodayExpressShifts += accStat.todayExpressShifts;
+      totalShiftsAll += accStat.billableShiftCount;
+    }
+
+    // Pastikan nama yg punya tarif khusus ikut terdaftar di knownPeople
+    for (const key of Object.keys(personPrices)) {
+      registerKnownName(key);
+    }
+
+    const primaryInstId = descriptors.find((d) => d.isCurrent)?.id || 'utama';
+    const instNameById = new Map(descriptors.map((d) => [d.id, d.name]));
+
+    // Langkah 1: Terapkan semua DEBT (Utang / Tagihan Tambahan) dulu agar total kewajiban tiap akun akurat
+    for (const l of ledger) {
+      if (l.type !== 'DEBT') continue;
+      const amt = Math.max(0, Math.round(Number(l.amount) || 0));
+      if (amt <= 0) continue;
+      const targetInstId = l.instanceId && instNameById.has(l.instanceId) ? l.instanceId : primaryInstId;
+      const targetInstName = instNameById.get(targetInstId) || 'Utama';
+      const entry = ensurePerson(l.personName, targetInstName);
+      if (!entry.byAccount[targetInstId]) {
+        entry.byAccount[targetInstId] = this.emptyMetrics();
+      }
+
+      const ts = new Date(l.timestamp).getTime();
+      const dateStr = l.dateStr || (l.timestamp || '').slice(0, 10);
+      const isToday = dateStr === today;
+      const isWeek = Number.isFinite(ts) && ts >= weekAgoMs;
+      const isMonth = dateStr.startsWith(monthPrefix);
+
+      const addDebt = (m: CargoPersonAccountMetrics) => {
+        m.debtAmount += amt;
+        if (isToday) m.todayAmount += amt;
+        if (isWeek) m.weekAmount += amt;
+        if (isMonth) m.monthAmount += amt;
+      };
+      addDebt(entry);
+      addDebt(entry.byAccount[targetInstId]);
+
+      const instObj = instances.find((i) => i.id === targetInstId);
+      if (instObj) {
+        instObj.allTimeIncome += amt;
+        if (isToday) instObj.todayIncome += amt;
+        if (isWeek) instObj.weekIncome += amt;
+        if (isMonth) instObj.monthIncome += amt;
+      }
+      if (dateStr >= entry.lastDateStr) {
+        entry.lastDateStr = dateStr;
+        entry.lastAccount = targetInstName;
+      }
+    }
+
+    // Langkah 2: Terapkan semua PAYMENT (Bayaran / Cicilan), alokasikan otomatis ke akun yang punya sisa tagihan bila auto
+    for (const l of ledger) {
+      if (l.type !== 'PAYMENT') continue;
+      const amt = Math.max(0, Math.round(Number(l.amount) || 0));
+      if (amt <= 0) continue;
+      const explicitInst =
+        l.instanceId && l.instanceId !== 'ALL' && l.instanceId !== 'auto' && instNameById.has(l.instanceId)
+          ? l.instanceId
+          : null;
+      const entry = ensurePerson(l.personName, explicitInst ? instNameById.get(explicitInst) : undefined);
+      entry.manualPaidAmount += amt;
+
+      if (explicitInst) {
+        if (!entry.byAccount[explicitInst]) entry.byAccount[explicitInst] = this.emptyMetrics();
+        entry.byAccount[explicitInst].manualPaidAmount += amt;
+      } else {
+        // Alokasikan cicilan otomatis ke akun yang masih punya tagihan belum terbayar
+        let rem = amt;
+        for (const inst of instances) {
+          if (rem <= 0) break;
+          const m = entry.byAccount[inst.id];
+          if (!m) continue;
+          const owe = Math.max(0, m.shiftAmount + m.debtAmount - (m.shiftPaidAmount + m.manualPaidAmount));
+          if (owe > 0) {
+            const take = Math.min(rem, owe);
+            m.manualPaidAmount += take;
+            rem -= take;
+          }
+        }
+        if (rem > 0) {
+          if (!entry.byAccount[primaryInstId]) entry.byAccount[primaryInstId] = this.emptyMetrics();
+          entry.byAccount[primaryInstId].manualPaidAmount += rem;
+        }
+      }
+    }
+
+    // Finalisasi angka paid/pending/credit untuk tiap orang dan tiap akun
+    let totalTodayIncome = 0;
+    let totalWeekIncome = 0;
+    let totalMonthIncome = 0;
+    let totalAllTimeIncome = 0;
+    let totalPaidIncome = 0;
+    let totalPendingIncome = 0;
+
+    for (const inst of instances) {
+      totalTodayIncome += inst.todayIncome;
+      totalWeekIncome += inst.weekIncome;
+      totalMonthIncome += inst.monthIncome;
+      totalAllTimeIncome += inst.allTimeIncome;
+    }
+
+    for (const entry of personMap.values()) {
+      this.finalizeMetrics(entry);
+      totalPaidIncome += entry.paidAmount;
+      totalPendingIncome += entry.pendingAmount;
+      for (const [accId, m] of Object.entries(entry.byAccount)) {
+        this.finalizeMetrics(m);
+        const instObj = instances.find((i) => i.id === accId);
+        if (instObj) {
+          instObj.paidIncome += m.paidAmount;
+          instObj.pendingIncome += m.pendingAmount;
+        }
+      }
     }
 
     const perPerson = Array.from(personMap.values()).sort((a, b) => {
@@ -508,6 +669,9 @@ class CargoFleetService {
 
     return {
       todayStr: today,
+      defaultPricePerPerson: basePrice,
+      personPrices,
+      knownPeople: Array.from(knownPeopleMap.values()).sort((a, b) => a.localeCompare(b, 'id-ID')),
       instances,
       totals: {
         todayIncome: totalTodayIncome,
@@ -526,6 +690,7 @@ class CargoFleetService {
       },
       perPerson,
       shifts: allShifts.slice(0, 150),
+      ledger: ledger.slice(0, 100),
     };
   }
 
@@ -623,6 +788,7 @@ class CargoFleetService {
 
     if (inst.isCurrent) {
       const price = Number(payload.pricePerPerson ?? cargoStore.getConfig().pricePerPerson);
+      const pricing = cargoStore.calculateShiftPricing(payload.names, price);
       cargoStore.addShiftLog({
         channel: payload.channel,
         dateStr: payload.dateStr,
@@ -633,8 +799,9 @@ class CargoFleetService {
         shiftLabel: payload.shiftLabel || 'Manual',
         rosterGroup: payload.rosterGroup || 'CUSTOM',
         names: payload.names,
+        personAmounts: pricing.personAmounts,
         pricePerPerson: price,
-        totalAmount: payload.names.length * price,
+        totalAmount: pricing.totalAmount,
         status: payload.status || 'TERKONFIRMASI',
         triggerText: 'Input manual dari dashboard Owner',
         replyText: cargoAiService.formatListReply(payload.names),
@@ -652,6 +819,15 @@ class CargoFleetService {
     // Fallback disk jika worker sedang offline
     const ok = this.mutateDiskCargoJson(inst, (data) => {
       const price = Number(payload.pricePerPerson ?? data.config?.pricePerPerson ?? 7000);
+      const pricesMap = cargoStore.getPersonPrices();
+      const personAmounts: Record<string, number> = {};
+      let totalAmount = 0;
+      for (const n of payload.names) {
+        const k = n.trim().toLowerCase();
+        const amt = Object.prototype.hasOwnProperty.call(pricesMap, k) ? pricesMap[k] : price;
+        personAmounts[k] = amt;
+        totalAmount += amt;
+      }
       const log: CargoShiftLog = {
         id: 'cs_' + crypto.randomBytes(4).toString('hex'),
         dateStr: payload.dateStr || getTodayMakassar(),
@@ -664,8 +840,9 @@ class CargoFleetService {
         shiftLabel: payload.shiftLabel || 'Manual',
         rosterGroup: payload.rosterGroup || 'CUSTOM',
         names: payload.names,
+        personAmounts,
         pricePerPerson: price,
-        totalAmount: payload.names.length * price,
+        totalAmount,
         status: payload.status || 'TERKONFIRMASI',
         triggerText: 'Input manual dari dashboard Owner',
         replyText: cargoAiService.formatListReply(payload.names),
@@ -768,6 +945,86 @@ class CargoFleetService {
     return { ok, error: ok ? undefined : 'Shift tidak ditemukan.' };
   }
 
+  public async updateShiftPersonAmountOnInstance(
+    instanceId: string | undefined,
+    shiftId: string,
+    personName: string,
+    amount: number,
+    paid?: boolean
+  ): Promise<{ ok: boolean; error?: string }> {
+    const inst = this.findInstance(instanceId);
+    if (!inst) return { ok: false, error: 'Akun instance tidak ditemukan.' };
+
+    if (inst.isCurrent) {
+      const updated = cargoStore.updateShiftPersonAmount(shiftId, personName, amount, paid);
+      return { ok: Boolean(updated), error: updated ? undefined : 'Shift atau nama tidak ditemukan.' };
+    }
+
+    const remote = await this.callWorkerApi(inst, 'POST', `/api/cargo/shifts/${shiftId}/person-amount`, {
+      personName,
+      amount,
+      paid,
+    });
+    if (remote.reached) {
+      return { ok: remote.ok, error: remote.data?.error };
+    }
+
+    const ok = this.mutateDiskCargoJson(inst, (data) => {
+      const log = (data.shiftLogs || []).find((s) => s.id === shiftId);
+      if (!log) return false;
+      return applyPersonAmountToShift(log, personName, amount, paid);
+    });
+    return { ok, error: ok ? undefined : 'Shift atau nama tidak ditemukan.' };
+  }
+
+  public async setPersonPriceAcrossFleet(
+    personName: string,
+    price: number | null,
+    applyToUnpaid = false
+  ): Promise<{ ok: boolean; personPrices: Record<string, number>; updatedShifts: number }> {
+    const personPrices = cargoStore.setPersonPrice(personName, price);
+
+    // Sinkronkan personPrices ke semua worker (Adik, Yusril, Tazka) agar auto-list berikutnya ikut memakai tarif baru
+    const descriptors = this.discoverInstances();
+    for (const inst of descriptors) {
+      if (inst.isCurrent) continue;
+      const remote = await this.callWorkerApi(inst, 'POST', '/api/cargo/person-prices', {
+        personPrices,
+      });
+      if (!remote.reached) {
+        this.mutateDiskCargoJson(inst, (data) => {
+          data.personPrices = { ...personPrices };
+          return true;
+        });
+      }
+    }
+
+    let updatedShifts = 0;
+    if (applyToUnpaid) {
+      const targetKey = personName.trim().toLowerCase();
+      const effectiveNewPrice =
+        price === null || !Number.isFinite(price) || price < 0
+          ? Number(cargoStore.getConfig().pricePerPerson ?? 7000)
+          : Math.round(price);
+
+      for (const inst of descriptors) {
+        const { exists, data } = this.readInstanceData(inst);
+        if (!exists) continue;
+        for (const s of data.shiftLogs || []) {
+          if (!BILLABLE_STATUSES.includes(s.status) || s.status === 'LUNAS') continue;
+          const hasPerson = (s.names || []).some((n) => n.trim().toLowerCase() === targetKey);
+          if (!hasPerson) continue;
+          const bd = getShiftPaymentBreakdown(s);
+          if (bd.paidSet.has(targetKey)) continue;
+          const res = await this.updateShiftPersonAmountOnInstance(inst.id, s.id, personName, effectiveNewPrice);
+          if (res.ok) updatedShifts += 1;
+        }
+      }
+    }
+
+    return { ok: true, personPrices, updatedShifts };
+  }
+
   public async markPersonPaidAcrossFleet(
     personName: string,
     paid = true,
@@ -776,31 +1033,67 @@ class CargoFleetService {
     const targetKey = personName.trim().toLowerCase();
     if (!targetKey) return { ok: false, updatedShifts: 0 };
 
-    const descriptors = this.discoverInstances();
-    let updatedShifts = 0;
-
-    for (const inst of descriptors) {
-      if (instanceFilter !== 'ALL' && inst.id !== instanceFilter) continue;
-      const { exists, data } = this.readInstanceData(inst);
-      if (!exists) continue;
-      const shifts = Array.isArray(data.shiftLogs) ? data.shiftLogs : [];
-
-      for (const s of shifts) {
-        if (!BILLABLE_STATUSES.includes(s.status)) continue;
-        const hasPerson = (s.names || []).some((n) => n.trim().toLowerCase() === targetKey);
-        if (!hasPerson) continue;
-
-        const breakdown = getShiftPaymentBreakdown(s);
-        const alreadyPaid = s.status === 'LUNAS' || breakdown.paidSet.has(targetKey);
-        if (paid && alreadyPaid) continue;
-        if (!paid && !alreadyPaid) continue;
-
-        const res = await this.markPersonPaidOnShift(inst.id, s.id, personName, paid);
-        if (res.ok) updatedShifts += 1;
+    if (!paid) {
+      const descriptors = this.discoverInstances();
+      let updatedShifts = 0;
+      for (const inst of descriptors) {
+        if (instanceFilter !== 'ALL' && inst.id !== instanceFilter) continue;
+        const { exists, data } = this.readInstanceData(inst);
+        if (!exists) continue;
+        for (const s of data.shiftLogs || []) {
+          if (!BILLABLE_STATUSES.includes(s.status)) continue;
+          const hasPerson = (s.names || []).some((n) => n.trim().toLowerCase() === targetKey);
+          if (!hasPerson) continue;
+          const bd = getShiftPaymentBreakdown(s);
+          if (s.status !== 'LUNAS' && !bd.paidSet.has(targetKey)) continue;
+          const res = await this.markPersonPaidOnShift(inst.id, s.id, personName, false);
+          if (res.ok) updatedShifts += 1;
+        }
       }
+      return { ok: true, updatedShifts };
     }
 
-    return { ok: true, updatedShifts };
+    const ov = this.getOverview();
+    const person = ov.perPerson.find((p) => p.key === targetKey);
+    if (!person) return { ok: true, updatedShifts: 0 };
+
+    const scoped =
+      instanceFilter !== 'ALL' ? person.byAccount?.[instanceFilter] || null : person;
+    const pendingToSettle = scoped ? scoped.pendingAmount : 0;
+    if (pendingToSettle <= 0) return { ok: true, updatedShifts: 0 };
+
+    // Jika orang ini belum punya utang/cicilan manual di ledger, langsung tandai LUNAS shiftnya agar status shift ikut hijau
+    const hasManualLedger =
+      (scoped?.debtAmount || 0) > 0 || (scoped?.manualPaidAmount || 0) > 0;
+    if (!hasManualLedger) {
+      const descriptors = this.discoverInstances();
+      let updatedShifts = 0;
+      for (const inst of descriptors) {
+        if (instanceFilter !== 'ALL' && inst.id !== instanceFilter) continue;
+        const { exists, data } = this.readInstanceData(inst);
+        if (!exists) continue;
+        for (const s of data.shiftLogs || []) {
+          if (!BILLABLE_STATUSES.includes(s.status)) continue;
+          const hasPerson = (s.names || []).some((n) => n.trim().toLowerCase() === targetKey);
+          if (!hasPerson) continue;
+          const bd = getShiftPaymentBreakdown(s);
+          if (s.status === 'LUNAS' || bd.paidSet.has(targetKey)) continue;
+          const res = await this.markPersonPaidOnShift(inst.id, s.id, personName, true);
+          if (res.ok) updatedShifts += 1;
+        }
+      }
+      return { ok: true, updatedShifts };
+    }
+
+    // Jika ada utang atau bayaran cicilan manual sebelumnya, catat pelunasan pas sebesar sisa pending agar Rp 100% akurat
+    cargoStore.addLedgerEntry({
+      personName: person.name,
+      type: 'PAYMENT',
+      amount: pendingToSettle,
+      notes: 'Pelunasan sisa tagihan',
+      instanceId: instanceFilter !== 'ALL' ? instanceFilter : undefined,
+    });
+    return { ok: true, updatedShifts: 1 };
   }
 }
 

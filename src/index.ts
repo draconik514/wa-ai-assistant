@@ -607,7 +607,8 @@ async function handleCargoGroupMessage(data: {
   if (sendRes.ok) {
     const sentReplyText = sendRes.finalText || initialReplyText;
     const names = selection.selectedNames;
-    const totalAmount = names.length * cfg.pricePerPerson;
+    const pricing = cargoStore.calculateShiftPricing(names);
+    const totalAmount = pricing.totalAmount;
     cargoStore.markRepliedMessage(msgId);
     cargoStore.markRepliedListContent(sourceListText);
     cargoStore.markRepliedListContent(sentReplyText);
@@ -620,6 +621,7 @@ async function handleCargoGroupMessage(data: {
       shiftLabel: effectiveShiftLabel,
       rosterGroup: target.rosterGroup === 'ALL' ? 'CUSTOM' : target.rosterGroup,
       names,
+      personAmounts: pricing.personAmounts,
       pricePerPerson: cfg.pricePerPerson,
       totalAmount,
       status: 'TERKIRIM',

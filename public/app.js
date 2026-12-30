@@ -962,6 +962,16 @@ document.addEventListener('keydown', (e) => {
       resolveConfirmModal(false);
       return;
     }
+    const personModal = document.getElementById('cargoPersonModal');
+    if (personModal && !personModal.classList.contains('hidden')) {
+      closeCargoPersonModal();
+      return;
+    }
+    const shiftModal = document.getElementById('cargoShiftEditModal');
+    if (shiftModal && !shiftModal.classList.contains('hidden')) {
+      closeCargoShiftEditModal();
+      return;
+    }
     const modal = document.getElementById('taskModal');
     if (modal && !modal.classList.contains('hidden')) {
       closeTaskModal();
@@ -1219,6 +1229,13 @@ function renderCargo() {
         `Total gabungan ${instList.length} akun WA • Belum lunas: ${fmtRp(t.pendingIncome)} • Sudah lunas: ${fmtRp(t.paidIncome)}`
       );
 
+      const knownDataList = document.getElementById('cargoKnownPeopleList');
+      if (knownDataList) {
+        knownDataList.innerHTML = (fleet.knownPeople || [])
+          .map((n) => `<option value="${esc(n)}"></option>`)
+          .join('');
+      }
+
       const accGrid = document.getElementById('cargoFleetAccountsGrid');
       if (accGrid) {
         accGrid.innerHTML = instList
@@ -1287,6 +1304,12 @@ function renderCargo() {
               const accBadges = (p.accounts || [])
                 .map((a) => `<span class="badge badge-MEDIUM" style="font-size:10px;">${esc(a)}</span>`)
                 .join('');
+              const rateBadge =
+                p.customPrice !== null && p.customPrice !== undefined
+                  ? `<span class="badge badge-MEDIUM" style="font-size:10px;" title="Tarif khusus per list">Tarif Khusus ${fmtRp(p.customPrice)}</span>`
+                  : `<span class="muted mono" style="font-size:10.5px;">Tarif ${fmtRp(p.effectivePrice)}</span>`;
+              const debtSeg = pm.debtAmount > 0 ? ` • Utang: +${fmtRp(pm.debtAmount)}` : '';
+              const creditSeg = pm.creditBalance > 0 ? ` • <span style="color:#7dd3fc;">Saldo lebih: ${fmtRp(pm.creditBalance)}</span>` : '';
               return `<div class="cargo-person-row">
                 <div style="min-width:0; flex:1;">
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -1294,9 +1317,10 @@ function renderCargo() {
                     ${accBadges}
                     <span class="badge badge-LOW" style="font-size:10px;">Cargo ${pm.cargoCount}×</span>
                     <span class="badge badge-HIGH" style="font-size:10px;">Express ${pm.expressCount}×</span>
+                    ${rateBadge}
                   </div>
                   <div class="muted mono" style="font-size:11.5px; margin-top:4px;">
-                    Total semua: ${fmtRp(pm.allTimeAmount)} (${pm.totalShifts} shift) • Lunas: <span style="color:#6ee7b7;">${fmtRp(pm.paidAmount)}</span> • Belum: <span style="color:${pm.pendingAmount > 0 ? '#fcd34d' : '#94a3b8'};">${fmtRp(pm.pendingAmount)}</span>
+                    Shift: ${fmtRp(pm.shiftAmount)} (${pm.totalShifts}×)${debtSeg} • Terbayar: <span style="color:#6ee7b7;">${fmtRp(pm.paidAmount)}</span> • Belum: <span style="color:${pm.pendingAmount > 0 ? '#fcd34d' : '#94a3b8'};">${fmtRp(pm.pendingAmount)}</span>${creditSeg}
                   </div>
                 </div>
                 <div class="cargo-person-right">
@@ -1304,6 +1328,7 @@ function renderCargo() {
                     <div class="mono" style="font-size:15px; font-weight:700; color:#6ee7b7;">${fmtRp(pAmt)}</div>
                     <div class="muted mono" style="font-size:11px;">${esc(periodLabel)} (${pCnt} shift)</div>
                   </div>
+                  <button type="button" class="btn-indigo btn-sm" data-person="${esc(p.name)}" onclick="openCargoPersonModal(this.dataset.person)">Edit / Atur</button>
                   ${
                     pm.pendingAmount > 0
                       ? `<button type="button" class="btn-green btn-sm" data-person="${esc(p.name)}" onclick="payCargoPerson(this.dataset.person, true)">Lunaskan ${fmtRp(pm.pendingAmount)}</button>`
@@ -1315,15 +1340,50 @@ function renderCargo() {
             .join('');
         }
       }
+
+      // Catatan Utang & Bayaran Manual (Owner only)
+      const ledgerList = fleet.ledger || [];
+      const ledgerWrap = document.getElementById('cargoLedgerWrapper');
+      const ledgerBox = document.getElementById('cargoLedgerList');
+      setText('cargoLedgerCount', String(ledgerList.length));
+      if (ledgerWrap && ledgerBox) {
+        ledgerWrap.classList.toggle('hidden', ledgerList.length === 0);
+        if (ledgerList.length > 0) {
+          ledgerBox.innerHTML = ledgerList
+            .map((l) => {
+              const isPay = l.type === 'PAYMENT';
+              return `<div class="cargo-edit-row">
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="badge ${isPay ? 'badge-LOW' : 'badge-HIGH'}">${isPay ? '💵 BAYAR' : '💸 UTANG'}</span>
+                    <strong>${esc(l.personName)}</strong>
+                    <span class="mono" style="font-weight:700; color:${isPay ? '#6ee7b7' : '#fcd34d'};">${fmtRp(l.amount)}</span>
+                    <span class="muted mono" style="font-size:11px;">${esc(l.dateStr)}</span>
+                  </div>
+                  ${l.notes ? `<div class="muted" style="font-size:11.5px; margin-top:2px;">${esc(l.notes)}</div>` : ''}
+                </div>
+                <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+              </div>`;
+            })
+            .join('');
+        }
+      }
     }
   }
 
-  // 2 Preview Balasan (Cargo & Express)
+  // 2 Preview Balasan (Cargo & Express) — gunakan tarif custom per orang bila ada
+  const personPrices = cargo.personPrices || {};
+  const calcPreviewPrice = (names) =>
+    names.reduce((sum, n) => {
+      const k = String(n || '').trim().toLowerCase();
+      const custom = Object.prototype.hasOwnProperty.call(personPrices, k) ? Number(personPrices[k]) : unitPrice;
+      return sum + (Number.isFinite(custom) && custom >= 0 ? custom : unitPrice);
+    }, 0);
   const cargoNames = stats.activeMemberNames || [];
   const expNames = stats.expressMemberNames || [];
-  setText('cargoPreviewMeta', isWorker ? `${cargoNames.length} org` : `${cargoNames.length} org • ${fmtRp(cargoNames.length * unitPrice)}`);
+  setText('cargoPreviewMeta', isWorker ? `${cargoNames.length} org` : `${cargoNames.length} org • ${fmtRp(calcPreviewPrice(cargoNames))}`);
   setText('cargoReplyPreview', formatCargoPreview(cargoNames, cfg));
-  setText('expressPreviewMeta', isWorker ? `${expNames.length} org` : `${expNames.length} org • ${fmtRp(expNames.length * unitPrice)}`);
+  setText('expressPreviewMeta', isWorker ? `${expNames.length} org` : `${expNames.length} org • ${fmtRp(calcPreviewPrice(expNames))}`);
   setText('expressReplyPreview', formatCargoPreview(expNames, cfg));
 
   // Roster List (with channel filter)
@@ -1347,18 +1407,22 @@ function renderCargo() {
           const chLabel = ch === 'BOTH' ? 'CARGO+EXP' : ch;
           const chCls = ch === 'EXPRESS' ? 'badge-HIGH' : ch === 'BOTH' ? 'badge-MEDIUM' : 'badge-LOW';
           const nextCh = ch === 'CARGO' ? 'EXPRESS' : ch === 'EXPRESS' ? 'BOTH' : 'CARGO';
+          const hasCustomRate = !isWorker && Object.prototype.hasOwnProperty.call(personPrices, m.name.trim().toLowerCase());
+          const memberRate = hasCustomRate ? Number(personPrices[m.name.trim().toLowerCase()]) : null;
           return `<div class="cargo-roster-row">
             <div>
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <strong>${esc(m.name)}</strong>
                 <span class="badge ${chCls}">${esc(chLabel)}</span>
                 <span class="badge ${m.group === 'A' ? 'badge-LOW' : m.group === 'B' ? 'badge-MEDIUM' : 'badge-HIGH'}">Klp ${esc(m.group)}</span>
+                ${memberRate !== null ? `<span class="badge badge-MEDIUM" title="Tarif khusus">Rp ${memberRate.toLocaleString('id-ID')}</span>` : ''}
                 ${m.isSelf ? '<span class="badge badge-LOW">Saya</span>' : ''}
                 ${!m.active ? '<span class="badge badge-MEDIUM">Nonaktif</span>' : ''}
               </div>
               ${m.notes ? `<div class="muted" style="font-size:11.5px; margin-top:3px;">${esc(m.notes)}</div>` : ''}
             </div>
             <div class="cargo-row-actions">
+              ${!isWorker ? `<button type="button" class="btn-indigo btn-sm" data-person="${esc(m.name)}" onclick="openCargoPersonModal(this.dataset.person)" title="Atur tarif khusus / utang / bayaran">Rp</button>` : ''}
               <button type="button" class="btn-ghost btn-sm" onclick="toggleCargoMemberActive('${esc(m.id)}', ${!m.active})">${m.active ? 'Off' : 'On'}</button>
               <button type="button" class="btn-ghost btn-sm" onclick="moveCargoMemberChannel('${esc(m.id)}', '${nextCh}')" title="Ganti list Cargo / Express / Keduanya">⇄ ${nextCh === 'BOTH' ? '2x' : nextCh === 'EXPRESS' ? 'Exp' : 'Crg'}</button>
               <button type="button" class="btn-ghost btn-sm" onclick="moveCargoMemberGroup('${esc(m.id)}', '${nextGrp}')">→ ${nextGrp}</button>
@@ -1507,6 +1571,7 @@ function renderCargo() {
                 <div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.aiProvider || '')} ${s.notes ? '• ' + esc(s.notes) : ''}</div>
               </div>
               <div class="cargo-row-actions">
+                <button type="button" class="btn-indigo btn-sm" onclick="openCargoShiftEditModal('${esc(s.id)}', ${instArg})">Edit Bayar</button>
                 ${s.status !== 'LUNAS' && s.totalAmount > 0 ? `<button type="button" class="btn-green btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'LUNAS', ${instArg})">Lunas</button>` : ''}
                 ${s.status === 'TERKIRIM' ? `<button type="button" class="btn-amber btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'TERKONFIRMASI', ${instArg})">OK</button>` : ''}
                 <button type="button" class="btn-red btn-sm" onclick="deleteCargoShift('${esc(s.id)}', ${instArg})">Hapus</button>
@@ -1887,14 +1952,417 @@ async function payCargoPerson(personName, paid = true) {
     });
     if (appState) appState.cargo = res.cargo;
     renderCargo();
+    refreshOpenCargoModals();
     showToast(
       res.updatedShifts > 0
-        ? `Tagihan ${personName} ditandai LUNAS (${res.updatedShifts} shift)!`
+        ? `Tagihan ${personName} ditandai LUNAS!`
         : `Tidak ada tagihan tertunda untuk ${personName}.`,
       'success'
     );
   } catch (err) {
     showToast(err.message || 'Gagal melunasi tagihan pekerja', 'error');
+  }
+}
+
+function onCargoQuickTypeChange() {
+  const type = document.getElementById('cargoQuickType')?.value;
+  const notesEl = document.getElementById('cargoQuickNotes');
+  const amtEl = document.getElementById('cargoQuickAmount');
+  if (notesEl) {
+    notesEl.classList.toggle('hidden', type === 'PRICE');
+  }
+  if (amtEl) {
+    amtEl.placeholder =
+      type === 'PRICE'
+        ? 'Tarif per list (Rp, misal: 5000 / 0)'
+        : type === 'PAYMENT'
+        ? 'Nominal Bayaran (Rp)'
+        : 'Nominal Utang (Rp)';
+  }
+}
+
+async function submitCargoQuickAction() {
+  const personName = document.getElementById('cargoQuickName')?.value?.trim();
+  const type = document.getElementById('cargoQuickType')?.value || 'DEBT';
+  const amount = Number(document.getElementById('cargoQuickAmount')?.value);
+  const notes = document.getElementById('cargoQuickNotes')?.value?.trim() || '';
+  if (!personName) return;
+
+  try {
+    if (type === 'PRICE') {
+      if (!Number.isFinite(amount) || amount < 0) {
+        showToast('Nominal tarif harus >= 0.', 'error');
+        return;
+      }
+      const res = await api('/api/cargo/fleet/person-price', {
+        method: 'POST',
+        body: JSON.stringify({ personName, price: amount, applyToUnpaid: false }),
+      });
+      if (appState) appState.cargo = res.cargo;
+      showToast(`Tarif khusus ${personName} diatur ke ${fmtRp(amount)}/list!`, 'success');
+    } else {
+      if (!Number.isFinite(amount) || amount <= 0) {
+        showToast('Nominal harus lebih dari 0.', 'error');
+        return;
+      }
+      const accFilter = document.getElementById('fleetAccountFilter')?.value || 'ALL';
+      const instanceId = type === 'PAYMENT' ? (accFilter !== 'ALL' ? accFilter : 'auto') : accFilter !== 'ALL' ? accFilter : undefined;
+      const res = await api('/api/cargo/ledger', {
+        method: 'POST',
+        body: JSON.stringify({ personName, type, amount, notes, instanceId }),
+      });
+      if (appState) appState.cargo = res.cargo;
+      showToast(
+        type === 'PAYMENT'
+          ? `Bayaran ${fmtRp(amount)} dari ${personName} tercatat!`
+          : `Utang ${fmtRp(amount)} untuk ${personName} tercatat!`,
+        'success'
+      );
+    }
+    document.getElementById('cargoQuickAmount').value = '';
+    document.getElementById('cargoQuickNotes').value = '';
+    renderCargo();
+    refreshOpenCargoModals();
+  } catch (err) {
+    showToast(err.message || 'Gagal menyimpan data', 'error');
+  }
+}
+
+async function deleteCargoLedgerEntry(id) {
+  try {
+    const res = await api(`/api/cargo/ledger/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    refreshOpenCargoModals();
+    showToast('Catatan utang/bayaran dihapus.', 'info');
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus catatan', 'error');
+  }
+}
+
+let activeModalPersonName = null;
+let activeModalShift = null;
+
+function refreshOpenCargoModals() {
+  const pm = document.getElementById('cargoPersonModal');
+  if (pm && !pm.classList.contains('hidden') && activeModalPersonName) {
+    renderCargoPersonModalBody();
+  }
+  const sm = document.getElementById('cargoShiftEditModal');
+  if (sm && !sm.classList.contains('hidden') && activeModalShift) {
+    renderCargoShiftEditModalBody();
+  }
+}
+
+function openCargoPersonModal(personName) {
+  activeModalPersonName = personName;
+  const titleEl = document.getElementById('cargoPersonModalTitle');
+  if (titleEl) titleEl.textContent = `Kelola Harga, Shift & Utang — ${personName}`;
+  renderCargoPersonModalBody();
+  document.getElementById('cargoPersonModal')?.classList.remove('hidden');
+}
+
+function closeCargoPersonModal() {
+  activeModalPersonName = null;
+  document.getElementById('cargoPersonModal')?.classList.add('hidden');
+}
+
+function renderCargoPersonModalBody() {
+  const bodyEl = document.getElementById('cargoPersonModalBody');
+  const fleet = appState?.cargo?.fleet;
+  if (!bodyEl || !fleet || !activeModalPersonName) return;
+
+  const key = activeModalPersonName.trim().toLowerCase();
+  const person = (fleet.perPerson || []).find((p) => p.key === key);
+  const defaultPrice = fleet.defaultPricePerPerson ?? 7000;
+  const hasCustom = Object.prototype.hasOwnProperty.call(fleet.personPrices || {}, key);
+  const currentRate = hasCustom ? Number(fleet.personPrices[key]) : defaultPrice;
+
+  const personShifts = (fleet.shifts || []).filter((s) =>
+    (s.names || []).some((n) => n.trim().toLowerCase() === key)
+  );
+  const personLedger = (fleet.ledger || []).filter(
+    (l) => l.personName.trim().toLowerCase() === key
+  );
+
+  const summaryHtml = person
+    ? `<div class="muted mono" style="font-size:12px; margin-bottom:12px;">
+        Total Tagihan: <strong>${fmtRp(person.allTimeAmount)}</strong> (Shift ${fmtRp(person.shiftAmount)} + Utang ${fmtRp(person.debtAmount)}) •
+        Terbayar: <strong style="color:#6ee7b7;">${fmtRp(person.paidAmount)}</strong> •
+        Sisa Belum Lunas: <strong style="color:${person.pendingAmount > 0 ? '#fcd34d' : '#94a3b8'};">${fmtRp(person.pendingAmount)}</strong>
+      </div>`
+    : `<div class="muted" style="font-size:12px; margin-bottom:12px;">Belum ada shift tercatat untuk ${esc(activeModalPersonName)}. Tarif default: ${fmtRp(defaultPrice)}.</div>`;
+
+  const shiftsHtml =
+    personShifts.length === 0
+      ? '<div class="muted" style="font-size:12px;">Belum ada riwayat shift untuk orang ini.</div>'
+      : personShifts
+          .map((s) => {
+            const curAmt = s.amountsByKey?.[key] ?? (s.names?.length ? Math.round((Number(s.totalAmount) || 0) / s.names.length) : defaultPrice);
+            const isPaid = s.status === 'LUNAS' || (Array.isArray(s.paidNames) && s.paidNames.some((n) => n.trim().toLowerCase() === key));
+            const instId = s.instanceId || 'utama';
+            return `<div class="cargo-edit-row">
+              <div style="flex:1; min-width:190px;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                  <span class="badge badge-MEDIUM" style="font-size:10px;">${esc(s.instanceName || 'Utama')}</span>
+                  <span class="badge ${s.channel === 'EXPRESS' ? 'badge-HIGH' : 'badge-LOW'}" style="font-size:10px;">${esc(s.channel || 'CARGO')}</span>
+                  <strong>${esc(s.dateStr)} • ${esc(s.shiftLabel)}</strong>
+                </div>
+                <div class="muted" style="font-size:11px; margin-top:2px;">Status shift: ${esc(s.status)} • Total shift: ${fmtRp(s.totalAmount)}</div>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <input type="number" min="0" step="500" id="pmShiftAmt_${esc(s.id)}" value="${curAmt}" style="width:105px; margin:0; padding:5px 8px;" />
+                <button type="button" class="btn-primary btn-sm" onclick="savePersonShiftAmountFromModal('${esc(s.id)}', '${esc(instId)}')">Simpan</button>
+                <button type="button" class="btn-sm ${isPaid ? 'btn-amber' : 'btn-green'}" onclick="togglePersonShiftPaidFromModal('${esc(s.id)}', '${esc(instId)}', ${!isPaid})">${isPaid ? '✓ Lunas' : 'Lunaskan'}</button>
+              </div>
+            </div>`;
+          })
+          .join('');
+
+  const ledgerHtml =
+    personLedger.length === 0
+      ? '<div class="muted" style="font-size:12px;">Belum ada catatan utang atau bayaran manual.</div>'
+      : personLedger
+          .map((l) => {
+            const isPay = l.type === 'PAYMENT';
+            return `<div class="cargo-edit-row">
+              <div>
+                <span class="badge ${isPay ? 'badge-LOW' : 'badge-HIGH'}">${isPay ? '💵 BAYAR' : '💸 UTANG'}</span>
+                <strong class="mono" style="margin-left:6px;">${fmtRp(l.amount)}</strong>
+                <span class="muted mono" style="font-size:11px; margin-left:6px;">${esc(l.dateStr)}</span>
+                ${l.notes ? `<span class="muted" style="font-size:11.5px; margin-left:6px;">— ${esc(l.notes)}</span>` : ''}
+              </div>
+              <button type="button" class="btn-red btn-sm" onclick="deleteCargoLedgerEntry('${esc(l.id)}')">Hapus</button>
+            </div>`;
+          })
+          .join('');
+
+  bodyEl.innerHTML = `
+    ${summaryHtml}
+    <div class="cargo-modal-section">
+      <h4>1. Tarif Khusus per List (Otomatis untuk List Berikutnya)</h4>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <input type="number" id="pmCustomPriceInput" min="0" step="500" value="${currentRate}" style="width:140px; margin:0;" />
+        <label class="cargo-check-inline">
+          <input type="checkbox" id="pmApplyToUnpaid" checked />
+          <span>Terapkan ke shift belum lunas</span>
+        </label>
+        <button type="button" class="btn-primary btn-sm" onclick="savePersonModalPrice(false)">Simpan Tarif</button>
+        ${hasCustom ? `<button type="button" class="btn-ghost btn-sm" onclick="savePersonModalPrice(true)">Reset Default (${fmtRp(defaultPrice)})</button>` : ''}
+      </div>
+    </div>
+
+    <div class="cargo-modal-section">
+      <h4>2. Tambah Utang atau Bayaran / Cicilan</h4>
+      <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+        <select id="pmLedgerType" style="width:auto; margin:0;">
+          <option value="DEBT">💸 + Utang / Kasbon</option>
+          <option value="PAYMENT">💵 + Bayaran / Cicilan</option>
+        </select>
+        <input type="number" id="pmLedgerAmount" min="1" step="500" placeholder="Nominal (Rp)" style="width:130px; margin:0;" />
+        <input id="pmLedgerNotes" placeholder="Catatan (opsional)" style="flex:1; min-width:140px; margin:0;" />
+        <button type="button" class="btn-green btn-sm" onclick="submitPersonModalLedger()">+ Catat</button>
+      </div>
+    </div>
+
+    <div class="cargo-modal-section">
+      <h4>3. Edit Bayaran per Shift (${personShifts.length} shift)</h4>
+      <div style="max-height:220px; overflow-y:auto;">${shiftsHtml}</div>
+    </div>
+
+    <div class="cargo-modal-section" style="margin-bottom:0;">
+      <h4>4. Riwayat Utang &amp; Bayaran Manual (${personLedger.length})</h4>
+      <div style="max-height:160px; overflow-y:auto;">${ledgerHtml}</div>
+    </div>
+  `;
+}
+
+async function savePersonModalPrice(clear = false) {
+  if (!activeModalPersonName) return;
+  const price = Number(document.getElementById('pmCustomPriceInput')?.value);
+  const applyToUnpaid = Boolean(document.getElementById('pmApplyToUnpaid')?.checked);
+  if (!clear && (!Number.isFinite(price) || price < 0)) {
+    showToast('Nominal tarif harus >= 0.', 'error');
+    return;
+  }
+  try {
+    const res = await api('/api/cargo/fleet/person-price', {
+      method: 'POST',
+      body: JSON.stringify({ personName: activeModalPersonName, price, clear, applyToUnpaid }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast(
+      clear
+        ? `Tarif ${activeModalPersonName} dikembalikan ke default!`
+        : `Tarif ${activeModalPersonName} disimpan (${fmtRp(price)}/list)${res.updatedShifts ? ` & ${res.updatedShifts} shift diperbarui!` : '!'}`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Gagal menyimpan tarif', 'error');
+  }
+}
+
+async function submitPersonModalLedger() {
+  if (!activeModalPersonName) return;
+  const type = document.getElementById('pmLedgerType')?.value || 'DEBT';
+  const amount = Number(document.getElementById('pmLedgerAmount')?.value);
+  const notes = document.getElementById('pmLedgerNotes')?.value?.trim() || '';
+  if (!Number.isFinite(amount) || amount <= 0) {
+    showToast('Nominal harus lebih dari 0.', 'error');
+    return;
+  }
+  try {
+    const res = await api('/api/cargo/ledger', {
+      method: 'POST',
+      body: JSON.stringify({
+        personName: activeModalPersonName,
+        type,
+        amount,
+        notes,
+        instanceId: type === 'PAYMENT' ? 'auto' : undefined,
+      }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast(
+      type === 'PAYMENT' ? `Bayaran ${fmtRp(amount)} tercatat!` : `Utang ${fmtRp(amount)} tercatat!`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Gagal mencatat ke ledger', 'error');
+  }
+}
+
+async function savePersonShiftAmountFromModal(shiftId, instanceId) {
+  if (!activeModalPersonName) return;
+  const amt = Number(document.getElementById(`pmShiftAmt_${shiftId}`)?.value);
+  if (!Number.isFinite(amt) || amt < 0) {
+    showToast('Nominal bayaran harus >= 0.', 'error');
+    return;
+  }
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/person-amount`, {
+      method: 'POST',
+      body: JSON.stringify({ personName: activeModalPersonName, amount: amt, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast(`Bayaran ${activeModalPersonName} pada shift ini diubah jadi ${fmtRp(amt)}!`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah nominal shift', 'error');
+  }
+}
+
+async function togglePersonShiftPaidFromModal(shiftId, instanceId, paid) {
+  if (!activeModalPersonName) return;
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/pay-person`, {
+      method: 'POST',
+      body: JSON.stringify({ personName: activeModalPersonName, paid, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoPersonModalBody();
+    showToast(paid ? 'Ditandai Lunas!' : 'Status Lunas dibatalkan.', 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status bayar', 'error');
+  }
+}
+
+function openCargoShiftEditModal(shiftId, instanceId) {
+  activeModalShift = { shiftId, instanceId: instanceId || 'utama' };
+  renderCargoShiftEditModalBody();
+  document.getElementById('cargoShiftEditModal')?.classList.remove('hidden');
+}
+
+function closeCargoShiftEditModal() {
+  activeModalShift = null;
+  document.getElementById('cargoShiftEditModal')?.classList.add('hidden');
+}
+
+function renderCargoShiftEditModalBody() {
+  const bodyEl = document.getElementById('cargoShiftEditModalBody');
+  const titleEl = document.getElementById('cargoShiftEditModalTitle');
+  const fleet = appState?.cargo?.fleet;
+  const list = fleet?.shifts || appState?.cargo?.shiftLogs || [];
+  if (!bodyEl || !activeModalShift) return;
+
+  const s = list.find((x) => x.id === activeModalShift.shiftId);
+  if (!s) {
+    bodyEl.innerHTML = '<div class="muted">Shift tidak ditemukan.</div>';
+    return;
+  }
+  if (titleEl) {
+    titleEl.textContent = `Edit Bayaran Shift • ${s.dateStr} (${s.channel || 'CARGO'})`;
+  }
+
+  const names = s.names || [];
+  const defaultUnit = names.length ? Math.round((Number(s.totalAmount) || 0) / names.length) : 7000;
+  const instId = s.instanceId || activeModalShift.instanceId || 'utama';
+
+  bodyEl.innerHTML = `
+    <div class="muted mono" style="font-size:12px; margin-bottom:10px;">
+      Akun: <strong>${esc(s.instanceName || 'Utama')}</strong> • Status: <strong>${esc(s.status)}</strong> • Total Shift: <strong style="color:#6ee7b7;">${fmtRp(s.totalAmount)}</strong>
+    </div>
+    <div class="cargo-modal-section" style="margin-bottom:0;">
+      ${names
+        .map((n, i) => {
+          const k = n.trim().toLowerCase();
+          const curAmt = s.amountsByKey?.[k] ?? defaultUnit;
+          const isPaid = s.status === 'LUNAS' || (Array.isArray(s.paidNames) && s.paidNames.some((p) => p.trim().toLowerCase() === k));
+          return `<div class="cargo-edit-row">
+            <div>
+              <strong>${i + 1}. ${esc(n)}</strong>
+              <span class="badge ${isPaid ? 'badge-LOW' : 'badge-HIGH'}" style="font-size:10px; margin-left:6px;">${isPaid ? 'Lunas' : 'Belum'}</span>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input type="number" min="0" step="500" id="seAmt_${i}" value="${curAmt}" style="width:110px; margin:0; padding:5px 8px;" />
+              <button type="button" class="btn-primary btn-sm" data-person="${esc(n)}" onclick="saveShiftEditRow('${esc(s.id)}', '${esc(instId)}', this.dataset.person, ${i})">Simpan</button>
+              <button type="button" class="btn-sm ${isPaid ? 'btn-amber' : 'btn-green'}" data-person="${esc(n)}" onclick="toggleShiftEditPaid('${esc(s.id)}', '${esc(instId)}', this.dataset.person, ${!isPaid})">${isPaid ? 'Batal' : 'Lunas'}</button>
+            </div>
+          </div>`;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+async function saveShiftEditRow(shiftId, instanceId, personName, idx) {
+  const amt = Number(document.getElementById(`seAmt_${idx}`)?.value);
+  if (!Number.isFinite(amt) || amt < 0) {
+    showToast('Nominal bayaran harus >= 0.', 'error');
+    return;
+  }
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/person-amount`, {
+      method: 'POST',
+      body: JSON.stringify({ personName, amount: amt, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoShiftEditModalBody();
+    showToast(`Bayaran ${personName} diubah ke ${fmtRp(amt)}!`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah bayaran shift', 'error');
+  }
+}
+
+async function toggleShiftEditPaid(shiftId, instanceId, personName, paid) {
+  try {
+    const res = await api(`/api/cargo/shifts/${shiftId}/pay-person`, {
+      method: 'POST',
+      body: JSON.stringify({ personName, paid, instanceId }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    renderCargoShiftEditModalBody();
+    showToast(paid ? `${personName} ditandai Lunas!` : `Lunas ${personName} dibatalkan.`, 'success');
+  } catch (err) {
+    showToast(err.message || 'Gagal ubah status bayar', 'error');
   }
 }
 

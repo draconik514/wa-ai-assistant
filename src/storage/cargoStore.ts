@@ -48,6 +48,17 @@ export interface CargoKnownAdmin {
   role: 'admin' | 'superadmin';
 }
 
+export interface CargoPersonLedgerEntry {
+  id: string;
+  dateStr: string; // YYYY-MM-DD in Asia/Makassar
+  timestamp: string;
+  personName: string;
+  type: 'DEBT' | 'PAYMENT';
+  amount: number;
+  notes?: string;
+  instanceId?: string;
+}
+
 export interface CargoShiftLog {
   id: string;
   dateStr: string; // YYYY-MM-DD in Asia/Makassar
@@ -58,6 +69,7 @@ export interface CargoShiftLog {
   rosterGroup: CargoRosterGroup | 'CUSTOM';
   names: string[];
   paidNames?: string[];
+  personAmounts?: Record<string, number>;
   pricePerPerson: number;
   totalAmount: number;
   status: CargoShiftStatus;
@@ -124,6 +136,8 @@ export interface CargoData {
   activityLogs: CargoActivityLog[];
   repliedMsgIds: string[];
   repliedListHashes: { hash: string; sentAt: string }[];
+  personPrices: Record<string, number>;
+  personLedger: CargoPersonLedgerEntry[];
 }
 
 export function computeListFingerprint(text: string): string {
@@ -156,30 +170,93 @@ export function getShiftPaymentBreakdown(s: CargoShiftLog): {
   paidAmount: number;
   pendingAmount: number;
   paidSet: Set<string>;
+  amountsByKey: Record<string, number>;
 } {
   const names = Array.isArray(s.names) ? s.names : [];
   const total = Number(s.totalAmount) || 0;
   const count = names.length;
   const unitAmount = count > 0 ? Math.round(total / count) : Number(s.pricePerPerson) || 0;
 
+  // Bangun peta nominal per nama (dukungan tarif custom per orang & fallback merata)
+  const rawOverrides = s.personAmounts || {};
+  const overrideMap = new Map<string, number>();
+  for (const [k, v] of Object.entries(rawOverrides)) {
+    const cleanKey = k.trim().toLowerCase();
+    const num = Number(v);
+    if (cleanKey && Number.isFinite(num) && num >= 0) {
+      overrideMap.set(cleanKey, Math.round(num));
+    }
+  }
+
+  const amountsByKey: Record<string, number> = {};
+  if (overrideMap.size > 0 && count > 0) {
+    const fallbackUnit = Number(s.pricePerPerson) || unitAmount;
+    for (const rawName of names) {
+      const key = rawName.trim().toLowerCase();
+      if (!key) continue;
+      amountsByKey[key] = overrideMap.has(key) ? overrideMap.get(key)! : fallbackUnit;
+    }
+  } else if (count > 0) {
+    names.forEach((rawName, idx) => {
+      const key = rawName.trim().toLowerCase();
+      if (!key) return;
+      amountsByKey[key] = idx === 0 ? total - unitAmount * (count - 1) : unitAmount;
+    });
+  }
+
   if (s.status === 'LUNAS') {
     const paidSet = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
-    return { unitAmount, paidAmount: total, pendingAmount: 0, paidSet };
+    return { unitAmount, paidAmount: total, pendingAmount: 0, paidSet, amountsByKey };
   }
 
   const rawPaid = Array.isArray(s.paidNames) ? s.paidNames : [];
   const paidSet = new Set(rawPaid.map((n) => n.trim().toLowerCase()).filter(Boolean));
   if (paidSet.size === 0 || count === 0) {
-    return { unitAmount, paidAmount: 0, pendingAmount: total, paidSet };
+    return { unitAmount, paidAmount: 0, pendingAmount: total, paidSet, amountsByKey };
   }
 
-  let matchedPaid = 0;
+  let paidAmount = 0;
   for (const n of names) {
-    if (paidSet.has(n.trim().toLowerCase())) matchedPaid += 1;
+    const key = n.trim().toLowerCase();
+    if (key && paidSet.has(key)) {
+      paidAmount += amountsByKey[key] ?? unitAmount;
+    }
   }
-  const paidAmount = Math.min(total, matchedPaid * unitAmount);
+  paidAmount = Math.min(total, paidAmount);
   const pendingAmount = Math.max(0, total - paidAmount);
-  return { unitAmount, paidAmount, pendingAmount, paidSet };
+  return { unitAmount, paidAmount, pendingAmount, paidSet, amountsByKey };
+}
+
+export function applyPersonAmountToShift(
+  log: CargoShiftLog,
+  personName: string,
+  amount: number,
+  paid?: boolean
+): boolean {
+  const key = personName.trim().toLowerCase();
+  if (!key || !Number.isFinite(amount) || amount < 0) return false;
+
+  const names = Array.isArray(log.names) ? log.names : [];
+  if (!names.some((n) => n.trim().toLowerCase() === key)) return false;
+
+  const prev = getShiftPaymentBreakdown(log);
+  const nextAmounts: Record<string, number> = {};
+  let newTotal = 0;
+  for (const rawName of names) {
+    const nKey = rawName.trim().toLowerCase();
+    if (!nKey) continue;
+    const val = nKey === key ? Math.round(amount) : prev.amountsByKey[nKey] ?? prev.unitAmount;
+    nextAmounts[nKey] = val;
+    newTotal += val;
+  }
+
+  log.personAmounts = nextAmounts;
+  log.totalAmount = newTotal;
+
+  if (typeof paid === 'boolean') {
+    applyPersonPaidToShift(log, personName, paid);
+  }
+  return true;
 }
 
 export function applyPersonPaidToShift(log: CargoShiftLog, personName: string, paid = true): boolean {
@@ -339,6 +416,8 @@ function createDefaultData(): CargoData {
     activityLogs: [],
     repliedMsgIds: [],
     repliedListHashes: [],
+    personPrices: {},
+    personLedger: [],
   };
 }
 
@@ -413,6 +492,9 @@ export class CargoStore {
         activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs : [],
         repliedMsgIds: Array.isArray(raw.repliedMsgIds) ? raw.repliedMsgIds : [],
         repliedListHashes: Array.isArray(raw.repliedListHashes) ? raw.repliedListHashes : [],
+        personPrices:
+          raw.personPrices && typeof raw.personPrices === 'object' ? raw.personPrices : {},
+        personLedger: Array.isArray(raw.personLedger) ? raw.personLedger : [],
       };
 
       // Seed admin whitelist bawaan sekali saja ke config lama tanpa menimpa kalau user hapus manual nanti
@@ -915,6 +997,122 @@ export class CargoStore {
     return log;
   }
 
+  /** Edit nominal bayaran 1 pekerja pada shift ini & hitung ulang totalAmount otomatis */
+  public updateShiftPersonAmount(
+    id: string,
+    personName: string,
+    amount: number,
+    paid?: boolean
+  ): CargoShiftLog | null {
+    const log = this.data.shiftLogs.find((s) => s.id === id);
+    if (!log) return null;
+    if (!applyPersonAmountToShift(log, personName, amount, paid)) return null;
+    this.save();
+    return log;
+  }
+
+  // --- TARIF KHUSUS PER ORANG & LEDGER UTANG/BAYARAN ---
+  public getPersonPrices(): Record<string, number> {
+    return this.data.personPrices || {};
+  }
+
+  public getPriceForPerson(name: string, basePrice?: number): number {
+    const key = String(name || '').trim().toLowerCase();
+    const map = this.data.personPrices || {};
+    if (key && Object.prototype.hasOwnProperty.call(map, key)) {
+      const val = Number(map[key]);
+      if (Number.isFinite(val) && val >= 0) return Math.round(val);
+    }
+    return Math.max(0, Math.round(Number(basePrice ?? this.data.config.pricePerPerson) || 0));
+  }
+
+  public calculateShiftPricing(
+    names: string[],
+    basePrice?: number
+  ): { totalAmount: number; personAmounts: Record<string, number> } {
+    const personAmounts: Record<string, number> = {};
+    let totalAmount = 0;
+    for (const raw of names) {
+      const key = String(raw || '').trim().toLowerCase();
+      if (!key) continue;
+      const amt = this.getPriceForPerson(raw, basePrice);
+      personAmounts[key] = amt;
+      totalAmount += amt;
+    }
+    return { totalAmount, personAmounts };
+  }
+
+  public setPersonPrice(personName: string, price: number | null): Record<string, number> {
+    const key = String(personName || '').trim().toLowerCase();
+    if (!key) return this.getPersonPrices();
+    this.data.personPrices = this.data.personPrices || {};
+    if (price === null || !Number.isFinite(price) || price < 0) {
+      delete this.data.personPrices[key];
+    } else {
+      this.data.personPrices[key] = Math.round(price);
+    }
+    this.save();
+    return this.getPersonPrices();
+  }
+
+  public setPersonPricesMap(nextMap: Record<string, number>): Record<string, number> {
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(nextMap || {})) {
+      const key = k.trim().toLowerCase();
+      const num = Number(v);
+      if (key && Number.isFinite(num) && num >= 0) {
+        clean[key] = Math.round(num);
+      }
+    }
+    this.data.personPrices = clean;
+    this.save();
+    return this.data.personPrices;
+  }
+
+  public getLedger(): CargoPersonLedgerEntry[] {
+    return this.data.personLedger || [];
+  }
+
+  public addLedgerEntry(input: {
+    personName: string;
+    type: 'DEBT' | 'PAYMENT';
+    amount: number;
+    notes?: string;
+    dateStr?: string;
+    instanceId?: string;
+  }): CargoPersonLedgerEntry {
+    const entry: CargoPersonLedgerEntry = {
+      id: 'cl_' + crypto.randomBytes(4).toString('hex'),
+      dateStr:
+        typeof input.dateStr === 'string' && input.dateStr.trim()
+          ? input.dateStr.trim()
+          : getTodayMakassar(),
+      timestamp: new Date().toISOString(),
+      personName: input.personName.trim(),
+      type: input.type === 'PAYMENT' ? 'PAYMENT' : 'DEBT',
+      amount: Math.max(0, Math.round(Number(input.amount) || 0)),
+      notes: input.notes?.trim() || undefined,
+      instanceId: input.instanceId?.trim() || undefined,
+    };
+    this.data.personLedger = this.data.personLedger || [];
+    this.data.personLedger.unshift(entry);
+    if (this.data.personLedger.length > 500) {
+      this.data.personLedger = this.data.personLedger.slice(0, 500);
+    }
+    this.save();
+    return entry;
+  }
+
+  public deleteLedgerEntry(id: string): boolean {
+    const before = (this.data.personLedger || []).length;
+    this.data.personLedger = (this.data.personLedger || []).filter((e) => e.id !== id);
+    if (this.data.personLedger.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
+  }
+
   public deleteShiftLog(id: string): boolean {
     const before = this.data.shiftLogs.length;
     this.data.shiftLogs = this.data.shiftLogs.filter((s) => s.id !== id);
@@ -975,6 +1173,11 @@ export class CargoStore {
     let totalShifts = 0;
     let todayShifts = 0;
 
+    let allTimeIncome = 0;
+    let paidShiftIncome = 0;
+    let totalDebts = 0;
+    let totalPayments = 0;
+
     for (const s of this.data.shiftLogs) {
       if (!billableStatuses.includes(s.status)) continue;
       totalShifts += 1;
@@ -987,6 +1190,7 @@ export class CargoStore {
           ? s.timestamp.slice(0, 10)
           : '';
 
+      allTimeIncome += amt;
       if (dateStr === today) {
         todayIncome += amt;
         todayShifts += 1;
@@ -995,16 +1199,35 @@ export class CargoStore {
       if (dateStr.startsWith(monthPrefix)) monthIncome += amt;
 
       const breakdown = getShiftPaymentBreakdown(s);
-      paidIncome += breakdown.paidAmount;
-      pendingIncome += breakdown.pendingAmount;
+      paidShiftIncome += breakdown.paidAmount;
     }
+
+    for (const l of this.data.personLedger || []) {
+      const amt = Number(l.amount) || 0;
+      if (amt <= 0) continue;
+      if (l.type === 'DEBT') {
+        totalDebts += amt;
+        const ts = new Date(l.timestamp).getTime();
+        const dateStr = l.dateStr || (l.timestamp || '').slice(0, 10);
+        if (dateStr === today) todayIncome += amt;
+        if (ts >= weekAgoMs) weekIncome += amt;
+        if (dateStr.startsWith(monthPrefix)) monthIncome += amt;
+      } else if (l.type === 'PAYMENT') {
+        totalPayments += amt;
+      }
+    }
+
+    const totalCharge = allTimeIncome + totalDebts;
+    paidIncome = Math.min(totalCharge, paidShiftIncome + totalPayments);
+    pendingIncome = Math.max(0, totalCharge - (paidShiftIncome + totalPayments));
 
     const activeCargo = this.getTargetNamesForToday('CARGO');
     const activeExpress = this.getTargetNamesForToday('EXPRESS');
     const todayCargoShifts = this.getShiftsCountToday('CARGO');
     const todayExpressShifts = this.getShiftsCountToday('EXPRESS');
     const potentialDaily =
-      (activeCargo.members.length + activeExpress.members.length) * this.data.config.pricePerPerson;
+      this.calculateShiftPricing(activeCargo.members.map((m) => m.name)).totalAmount +
+      this.calculateShiftPricing(activeExpress.members.map((m) => m.name)).totalAmount;
     const potentialMonthly = potentialDaily * 30;
 
     return {
@@ -1037,6 +1260,8 @@ export class CargoStore {
       roster: this.data.roster,
       shiftLogs: this.data.shiftLogs.slice(0, 80),
       activityLogs: this.data.activityLogs.slice(0, 50),
+      personPrices: this.data.personPrices || {},
+      personLedger: (this.data.personLedger || []).slice(0, 120),
     };
   }
 }

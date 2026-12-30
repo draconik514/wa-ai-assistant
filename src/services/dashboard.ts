@@ -578,6 +578,7 @@ export class DashboardService {
           }
 
           const pricePerPerson = Number(body?.pricePerPerson ?? cargoStore.getConfig().pricePerPerson);
+          const pricing = cargoStore.calculateShiftPricing(names, pricePerPerson);
           const log = cargoStore.addShiftLog({
             channel,
             dateStr: body?.dateStr || undefined,
@@ -590,8 +591,9 @@ export class DashboardService {
             shiftLabel: String(body?.shiftLabel || 'Manual'),
             rosterGroup: body?.rosterGroup || 'CUSTOM',
             names,
+            personAmounts: pricing.personAmounts,
             pricePerPerson,
-            totalAmount: names.length * pricePerPerson,
+            totalAmount: pricing.totalAmount,
             status: body?.status || 'TERKONFIRMASI',
             triggerText: 'Input manual dari dashboard Bisnis Cargo',
             replyText: cargoAiService.formatListReply(names),
@@ -655,6 +657,108 @@ export class DashboardService {
             shift: updated,
             cargo: this.getCargoPayload(),
           });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/cargo/shifts/') && url.endsWith('/person-amount')) {
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          const amount = Number(body?.amount);
+          const paid = typeof body?.paid === 'boolean' ? body.paid : undefined;
+          if (!personName || !Number.isFinite(amount) || amount < 0) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama pekerja & nominal >= 0 wajib diisi.' });
+            return;
+          }
+          const targetInstanceId = !config.instance.cargoOnlyMode && body?.instanceId
+            ? String(body.instanceId)
+            : undefined;
+          if (targetInstanceId) {
+            const result = await cargoFleetService.updateShiftPersonAmountOnInstance(
+              targetInstanceId,
+              id,
+              personName,
+              amount,
+              paid
+            );
+            this.sendJson(res, result.ok ? 200 : 404, { ...result, cargo: this.getCargoPayload() });
+            return;
+          }
+          const updated = cargoStore.updateShiftPersonAmount(id, personName, amount, paid);
+          this.sendJson(res, updated ? 200 : 404, {
+            ok: Boolean(updated),
+            shift: updated,
+            cargo: this.getCargoPayload(),
+          });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/person-prices') {
+          const body = await this.readJsonBody(req);
+          const personPrices = cargoStore.setPersonPricesMap(body?.personPrices || {});
+          this.sendJson(res, 200, { ok: true, personPrices, cargo: this.getCargoPayload() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/fleet/person-price') {
+          if (config.instance.cargoOnlyMode) {
+            this.sendJson(res, 403, { ok: false, error: 'Hanya tersedia di dashboard Owner.' });
+            return;
+          }
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          if (!personName) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama pekerja wajib diisi.' });
+            return;
+          }
+          const clear = Boolean(body?.clear);
+          const price = clear ? null : Number(body?.price);
+          if (!clear && (!Number.isFinite(price) || (price as number) < 0)) {
+            this.sendJson(res, 400, { ok: false, error: 'Nominal harga harus angka >= 0.' });
+            return;
+          }
+          const result = await cargoFleetService.setPersonPriceAcrossFleet(
+            personName,
+            price,
+            Boolean(body?.applyToUnpaid)
+          );
+          this.sendJson(res, 200, { ...result, cargo: this.getCargoPayload() });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/ledger') {
+          if (config.instance.cargoOnlyMode) {
+            this.sendJson(res, 403, { ok: false, error: 'Hanya tersedia di dashboard Owner.' });
+            return;
+          }
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          const type = body?.type === 'PAYMENT' ? 'PAYMENT' : 'DEBT';
+          const amount = Number(body?.amount);
+          if (!personName || !Number.isFinite(amount) || amount <= 0) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama & nominal (> 0) wajib diisi.' });
+            return;
+          }
+          const entry = cargoStore.addLedgerEntry({
+            personName,
+            type,
+            amount,
+            notes: body?.notes ? String(body.notes) : undefined,
+            dateStr: body?.dateStr ? String(body.dateStr) : undefined,
+            instanceId: body?.instanceId ? String(body.instanceId) : undefined,
+          });
+          this.sendJson(res, 201, { ok: true, entry, cargo: this.getCargoPayload() });
+          return;
+        }
+
+        if (method === 'DELETE' && url.startsWith('/api/cargo/ledger/')) {
+          if (config.instance.cargoOnlyMode) {
+            this.sendJson(res, 403, { ok: false, error: 'Hanya tersedia di dashboard Owner.' });
+            return;
+          }
+          const id = url.split('/')[4];
+          const ok = cargoStore.deleteLedgerEntry(id);
+          this.sendJson(res, ok ? 200 : 404, { ok, cargo: this.getCargoPayload() });
           return;
         }
 

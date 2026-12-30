@@ -585,6 +585,27 @@
           </div>
 
           <div id="cargoPersonProfitList" class="scroll-list cargo-person-list"></div>
+
+          <!-- Form Cepat: Utang, Bayaran, & Tarif Khusus per Orang -->
+          <form class="cargo-ledger-form" onsubmit="event.preventDefault(); submitCargoQuickAction();">
+            <input id="cargoQuickName" list="cargoKnownPeopleList" placeholder="Nama orang (misal: Fahmi, Yusril)" required />
+            <datalist id="cargoKnownPeopleList"></datalist>
+            <select id="cargoQuickType" onchange="onCargoQuickTypeChange()">
+              <option value="DEBT">💸 + Utang / Tagihan</option>
+              <option value="PAYMENT">💵 + Bayaran / Cicilan</option>
+              <option value="PRICE">🏷️ Atur Tarif Khusus (/list)</option>
+            </select>
+            <input id="cargoQuickAmount" type="number" min="0" step="500" placeholder="Nominal (Rp)" required />
+            <input id="cargoQuickNotes" placeholder="Catatan (misal: Kasbon / Transfer)" />
+            <button type="submit" class="btn-primary btn-sm">+ Simpan</button>
+          </form>
+
+          <div id="cargoLedgerWrapper" class="hidden" style="margin-top: 12px; border-top: 1px solid rgba(255,255,255,0.08); padding-top: 10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;">
+              <strong style="font-size: 12.5px;">Catatan Utang &amp; Bayaran Manual <span class="count-chip" id="cargoLedgerCount">0</span></strong>
+            </div>
+            <div id="cargoLedgerList" class="scroll-list" style="max-height: 200px;"></div>
+          </div>
         </section>
 
         <div class="cargo-grid">
@@ -941,6 +962,28 @@
           <button type="submit" class="btn-primary">Simpan Tugas</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Cargo Person Manager Modal (Tarif Khusus, Edit Shift, Utang & Bayaran) -->
+  <div id="cargoPersonModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cargoPersonModalTitle" onclick="if(event.target===this)closeCargoPersonModal()">
+    <div class="modal-card cargo-modal-wide">
+      <div class="modal-head">
+        <h3 id="cargoPersonModalTitle" style="margin: 0; font-size: 16px;">Kelola Harga &amp; Bayaran</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeCargoPersonModal()">Tutup</button>
+      </div>
+      <div id="cargoPersonModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Cargo Shift Per-Person Amount Editor Modal -->
+  <div id="cargoShiftEditModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cargoShiftEditModalTitle" onclick="if(event.target===this)closeCargoShiftEditModal()">
+    <div class="modal-card cargo-modal-wide">
+      <div class="modal-head">
+        <h3 id="cargoShiftEditModalTitle" style="margin: 0; font-size: 16px;">Edit Bayaran per Orang di Shift</h3>
+        <button type="button" class="btn-ghost btn-sm" onclick="closeCargoShiftEditModal()">Tutup</button>
+      </div>
+      <div id="cargoShiftEditModalBody"></div>
     </div>
   </div>
 
