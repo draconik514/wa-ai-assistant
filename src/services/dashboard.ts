@@ -20,6 +20,7 @@ import { materialStore } from '../storage/materialStore.js';
 import { vaultStore } from '../storage/vaultStore.js';
 import { cargoStore } from '../storage/cargoStore.js';
 import { cargoAiService } from './cargoAi.js';
+import { cargoFleetService } from './cargoFleet.js';
 import { geminiService } from './gemini.js';
 
 const execFileAsync = promisify(execFile);
@@ -462,14 +463,14 @@ export class DashboardService {
 
         // --- BISNIS CARGO (JNT CARGO FL GUDANG LAYANA) ---
         if (method === 'GET' && url === '/api/cargo/state') {
-          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 200, { ok: true, cargo: this.getCargoPayload() });
           return;
         }
 
         if (method === 'POST' && url === '/api/cargo/config') {
           const body = await this.readJsonBody(req);
           const updated = cargoStore.updateConfig(body || {});
-          this.sendJson(res, 200, { ok: true, config: updated, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 200, { ok: true, config: updated, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -479,7 +480,7 @@ export class DashboardService {
             return;
           }
           const result = await onCheckCargoGroup();
-          this.sendJson(res, 200, { ...result, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 200, { ...result, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -501,7 +502,7 @@ export class DashboardService {
             this.sendJson(res, 404, { ok: false, error: 'Akun AI tidak ditemukan.' });
             return;
           }
-          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 200, { ok: true, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -521,7 +522,7 @@ export class DashboardService {
             notes: body?.notes,
             active: body?.active !== false,
           });
-          this.sendJson(res, 201, { ok: true, member, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 201, { ok: true, member, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -532,7 +533,7 @@ export class DashboardService {
           this.sendJson(res, updated ? 200 : 404, {
             ok: Boolean(updated),
             member: updated,
-            cargo: cargoStore.getDashboardState(),
+            cargo: this.getCargoPayload(),
           });
           return;
         }
@@ -540,7 +541,7 @@ export class DashboardService {
         if (method === 'DELETE' && url.startsWith('/api/cargo/roster/')) {
           const id = url.split('/')[4];
           const ok = cargoStore.deleteMember(id);
-          this.sendJson(res, ok ? 200 : 404, { ok, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, ok ? 200 : 404, { ok, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -557,6 +558,25 @@ export class DashboardService {
             return;
           }
           const channel = body?.channel === 'EXPRESS' ? 'EXPRESS' : 'CARGO';
+          const targetInstanceId = !config.instance.cargoOnlyMode && body?.instanceId
+            ? String(body.instanceId)
+            : undefined;
+
+          if (targetInstanceId) {
+            const created = await cargoFleetService.createShiftOnInstance(targetInstanceId, {
+              names,
+              channel,
+              dateStr: body?.dateStr || undefined,
+              shiftLabel: String(body?.shiftLabel || 'Manual'),
+              rosterGroup: body?.rosterGroup || 'CUSTOM',
+              status: body?.status || 'TERKONFIRMASI',
+              pricePerPerson: body?.pricePerPerson !== undefined ? Number(body.pricePerPerson) : undefined,
+              notes: body?.notes || undefined,
+            });
+            this.sendJson(res, created.ok ? 201 : 400, { ...created, cargo: this.getCargoPayload() });
+            return;
+          }
+
           const pricePerPerson = Number(body?.pricePerPerson ?? cargoStore.getConfig().pricePerPerson);
           const log = cargoStore.addShiftLog({
             channel,
@@ -578,7 +598,7 @@ export class DashboardService {
             aiProvider: 'MANUAL',
             notes: body?.notes || undefined,
           });
-          this.sendJson(res, 201, { ok: true, shift: log, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 201, { ok: true, shift: log, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -590,19 +610,85 @@ export class DashboardService {
             this.sendJson(res, 400, { ok: false, error: 'Status shift tidak valid.' });
             return;
           }
+          const targetInstanceId = !config.instance.cargoOnlyMode && body?.instanceId
+            ? String(body.instanceId)
+            : undefined;
+          if (targetInstanceId) {
+            const result = await cargoFleetService.updateShiftStatusOnInstance(
+              targetInstanceId,
+              id,
+              body.status,
+              body?.notes
+            );
+            this.sendJson(res, result.ok ? 200 : 404, { ...result, cargo: this.getCargoPayload() });
+            return;
+          }
           const updated = cargoStore.updateShiftStatus(id, body.status, body?.notes);
           this.sendJson(res, updated ? 200 : 404, {
             ok: Boolean(updated),
             shift: updated,
-            cargo: cargoStore.getDashboardState(),
+            cargo: this.getCargoPayload(),
           });
+          return;
+        }
+
+        if (method === 'POST' && url.startsWith('/api/cargo/shifts/') && url.endsWith('/pay-person')) {
+          const id = url.split('/')[4];
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          const paid = body?.paid !== false;
+          if (!personName) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama pekerja wajib diisi.' });
+            return;
+          }
+          const targetInstanceId = !config.instance.cargoOnlyMode && body?.instanceId
+            ? String(body.instanceId)
+            : undefined;
+          if (targetInstanceId) {
+            const result = await cargoFleetService.markPersonPaidOnShift(targetInstanceId, id, personName, paid);
+            this.sendJson(res, result.ok ? 200 : 404, { ...result, cargo: this.getCargoPayload() });
+            return;
+          }
+          const updated = cargoStore.markPersonPaidInShift(id, personName, paid);
+          this.sendJson(res, updated ? 200 : 404, {
+            ok: Boolean(updated),
+            shift: updated,
+            cargo: this.getCargoPayload(),
+          });
+          return;
+        }
+
+        if (method === 'POST' && url === '/api/cargo/fleet/pay-person') {
+          if (config.instance.cargoOnlyMode) {
+            this.sendJson(res, 403, { ok: false, error: 'Hanya tersedia di dashboard Owner.' });
+            return;
+          }
+          const body = await this.readJsonBody(req);
+          const personName = String(body?.personName || '').trim();
+          if (!personName) {
+            this.sendJson(res, 400, { ok: false, error: 'Nama pekerja wajib diisi.' });
+            return;
+          }
+          const result = await cargoFleetService.markPersonPaidAcrossFleet(
+            personName,
+            body?.paid !== false,
+            String(body?.instanceId || 'ALL')
+          );
+          this.sendJson(res, 200, { ...result, cargo: this.getCargoPayload() });
           return;
         }
 
         if (method === 'DELETE' && url.startsWith('/api/cargo/shifts/')) {
           const id = url.split('/')[4];
+          const queryInstance = new URL(req.url || '/', 'http://localhost').searchParams.get('instanceId');
+          const targetInstanceId = !config.instance.cargoOnlyMode && queryInstance ? queryInstance : undefined;
+          if (targetInstanceId) {
+            const result = await cargoFleetService.deleteShiftOnInstance(targetInstanceId, id);
+            this.sendJson(res, result.ok ? 200 : 404, { ...result, cargo: this.getCargoPayload() });
+            return;
+          }
           const ok = cargoStore.deleteShiftLog(id);
-          this.sendJson(res, ok ? 200 : 404, { ok, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, ok ? 200 : 404, { ok, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -648,14 +734,14 @@ export class DashboardService {
             slotInfo,
             previewReply,
             targetGroup: cargoStore.getTargetNamesForToday(channel).rosterGroup,
-            cargo: cargoStore.getDashboardState(),
+            cargo: this.getCargoPayload(),
           });
           return;
         }
 
         if (method === 'DELETE' && url === '/api/cargo/logs') {
           cargoStore.clearActivityLogs();
-          this.sendJson(res, 200, { ok: true, cargo: cargoStore.getDashboardState() });
+          this.sendJson(res, 200, { ok: true, cargo: this.getCargoPayload() });
           return;
         }
 
@@ -697,6 +783,15 @@ export class DashboardService {
     });
     res.end(content);
     return true;
+  }
+
+  private getCargoPayload() {
+    const base = cargoStore.getDashboardState();
+    if (config.instance.cargoOnlyMode) return base;
+    return {
+      ...base,
+      fleet: cargoFleetService.getOverview(),
+    };
   }
 
   private async buildState(getWaStatus: () => WaDashboardStatus) {
@@ -761,7 +856,7 @@ export class DashboardService {
       materialCourses: materialStore.getCourses(),
       vault: vaultStore.getAllDecrypted(),
       selfVaultNumber: targetStore.getSelfVaultNumber(),
-      cargo: cargoStore.getDashboardState(),
+      cargo: this.getCargoPayload(),
     };
   }
 

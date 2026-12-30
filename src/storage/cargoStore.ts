@@ -57,6 +57,7 @@ export interface CargoShiftLog {
   shiftLabel: string;
   rosterGroup: CargoRosterGroup | 'CUSTOM';
   names: string[];
+  paidNames?: string[];
   pricePerPerson: number;
   totalAmount: number;
   status: CargoShiftStatus;
@@ -136,7 +137,7 @@ export function computeListFingerprint(text: string): string {
 const DATA_DIR = config.instance.dataDir;
 const CARGO_FILE = path.join(DATA_DIR, 'cargo.json');
 
-function getTodayMakassar(): string {
+export function getTodayMakassar(): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Makassar',
@@ -147,6 +148,61 @@ function getTodayMakassar(): string {
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
+}
+
+export function getShiftPaymentBreakdown(s: CargoShiftLog): {
+  unitAmount: number;
+  paidAmount: number;
+  pendingAmount: number;
+  paidSet: Set<string>;
+} {
+  const names = Array.isArray(s.names) ? s.names : [];
+  const total = Number(s.totalAmount) || 0;
+  const count = names.length;
+  const unitAmount = count > 0 ? Math.round(total / count) : Number(s.pricePerPerson) || 0;
+
+  if (s.status === 'LUNAS') {
+    const paidSet = new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean));
+    return { unitAmount, paidAmount: total, pendingAmount: 0, paidSet };
+  }
+
+  const rawPaid = Array.isArray(s.paidNames) ? s.paidNames : [];
+  const paidSet = new Set(rawPaid.map((n) => n.trim().toLowerCase()).filter(Boolean));
+  if (paidSet.size === 0 || count === 0) {
+    return { unitAmount, paidAmount: 0, pendingAmount: total, paidSet };
+  }
+
+  let matchedPaid = 0;
+  for (const n of names) {
+    if (paidSet.has(n.trim().toLowerCase())) matchedPaid += 1;
+  }
+  const paidAmount = Math.min(total, matchedPaid * unitAmount);
+  const pendingAmount = Math.max(0, total - paidAmount);
+  return { unitAmount, paidAmount, pendingAmount, paidSet };
+}
+
+export function applyPersonPaidToShift(log: CargoShiftLog, personName: string, paid = true): boolean {
+  const key = personName.trim().toLowerCase();
+  if (!key) return false;
+
+  const names = Array.isArray(log.names) ? log.names : [];
+  const currentSet =
+    log.status === 'LUNAS'
+      ? new Set(names.map((n) => n.trim().toLowerCase()).filter(Boolean))
+      : new Set((log.paidNames || []).map((n) => n.trim().toLowerCase()).filter(Boolean));
+
+  if (paid) currentSet.add(key);
+  else currentSet.delete(key);
+
+  const updatedPaidNames = names.filter((n) => currentSet.has(n.trim().toLowerCase()));
+  log.paidNames = updatedPaidNames;
+
+  if (names.length > 0 && updatedPaidNames.length >= names.length) {
+    log.status = 'LUNAS';
+  } else if (log.status === 'LUNAS') {
+    log.status = 'TERKONFIRMASI';
+  }
+  return true;
 }
 
 function getMakassarDayOfWeek(): number {
@@ -787,11 +843,32 @@ export class CargoStore {
     return log;
   }
 
-  public updateShiftStatus(id: string, status: CargoShiftStatus, notes?: string): CargoShiftLog | null {
+  public updateShiftStatus(
+    id: string,
+    status: CargoShiftStatus,
+    notes?: string,
+    paidNames?: string[]
+  ): CargoShiftLog | null {
     const log = this.data.shiftLogs.find((s) => s.id === id);
     if (!log) return null;
     log.status = status;
+    if (Array.isArray(paidNames)) {
+      log.paidNames = paidNames;
+    } else if (status === 'LUNAS') {
+      log.paidNames = [...(log.names || [])];
+    } else if (status === 'TERKIRIM' || status === 'TERKONFIRMASI') {
+      log.paidNames = [];
+    }
     if (notes !== undefined) log.notes = notes;
+    this.save();
+    return log;
+  }
+
+  /** Tandai 1 nama pekerja sebagai sudah membayar pada shift ini; otomatis LUNAS jika semua nama sudah bayar. */
+  public markPersonPaidInShift(id: string, personName: string, paid = true): CargoShiftLog | null {
+    const log = this.data.shiftLogs.find((s) => s.id === id);
+    if (!log) return null;
+    if (!applyPersonPaidToShift(log, personName, paid)) return null;
     this.save();
     return log;
   }
@@ -875,8 +952,9 @@ export class CargoStore {
       if (ts >= weekAgoMs) weekIncome += amt;
       if (dateStr.startsWith(monthPrefix)) monthIncome += amt;
 
-      if (s.status === 'LUNAS') paidIncome += amt;
-      else pendingIncome += amt;
+      const breakdown = getShiftPaymentBreakdown(s);
+      paidIncome += breakdown.paidAmount;
+      pendingIncome += breakdown.pendingAmount;
     }
 
     const activeCargo = this.getTargetNamesForToday('CARGO');

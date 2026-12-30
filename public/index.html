@@ -521,7 +521,7 @@
               <span class="badge badge-HIGH" id="cargoActiveGroupBadge">Aktif: Kelompok A</span>
             </div>
             <h2 style="margin: 6px 0 4px; font-size: 18px;">Bisnis Cargo &amp; Express — JNT FL</h2>
-            <p class="muted" style="margin: 0; font-size: 13px;">
+            <p class="muted" id="cargoHeroSubtitle" style="margin: 0; font-size: 13px;">
               Bot otomatis memantau list kosong dari <strong>admin grup</strong> di <strong>JNT CARGO FL GUDANG LAYANA</strong> &amp; <strong>JNT EXPRESS FL TONDO</strong>, dengan 2 list roster terpisah (tarif default <strong>Rp 7.000/orang</strong>).
             </p>
           </div>
@@ -533,8 +533,8 @@
           </div>
         </section>
 
-        <!-- Revenue KPI Strip -->
-        <section class="telemetry-grid" aria-label="Ringkasan Cuan Bisnis Cargo">
+        <!-- Revenue KPI Strip (Owner only) -->
+        <section class="telemetry-grid" id="cargoRevenueStrip" aria-label="Ringkasan Cuan Bisnis Cargo">
           <article class="metric-card">
             <div class="metric-head"><span>Cuan Hari Ini</span><span class="mono" id="cargoTodayShiftsChip">0/1 shift</span></div>
             <div class="metric-val mono" id="cargoTodayIncome">Rp 0</div>
@@ -543,7 +543,7 @@
           <article class="metric-card">
             <div class="metric-head"><span>Cuan 7 Hari</span><span class="mono" id="cargoTotalShiftsChip">0 shift</span></div>
             <div class="metric-val mono" id="cargoWeekIncome">Rp 0</div>
-            <div class="metric-sub">Estimasi 1 minggu terakhir</div>
+            <div class="metric-sub" id="cargoWeekSub">Estimasi 1 minggu terakhir</div>
           </article>
           <article class="metric-card">
             <div class="metric-head"><span>Cuan Bulan Ini</span><span class="mono">30 hari</span></div>
@@ -555,6 +555,36 @@
             <div class="metric-val mono" id="cargoPendingIncome">Rp 0</div>
             <div class="metric-sub" id="cargoPaidIncome">Sudah Lunas: Rp 0</div>
           </article>
+        </section>
+
+        <!-- Owner-Only Multi-Account & Per-Person Profit Breakdown -->
+        <section class="panel hidden" id="cargoFleetProfitSection" style="margin-bottom: 16px;">
+          <div class="panel-head">
+            <div>
+              <h2>Rekap Keuntungan per Akun WA &amp; Tiap Orang <span class="count-chip" id="cargoPersonCount">0</span></h2>
+              <div class="muted" id="cargoFleetSummaryLine" style="font-size: 12px;">Gabungan otomatis dari akun WA Utama, Adik, Yusril, &amp; Tazka.</div>
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+              <button type="button" class="filter-tab" id="fleetPeriodTODAY" onclick="setFleetPeriod('TODAY')">Hari Ini</button>
+              <button type="button" class="filter-tab" id="fleetPeriodWEEK" onclick="setFleetPeriod('WEEK')">7 Hari</button>
+              <button type="button" class="filter-tab is-active" id="fleetPeriodMONTH" onclick="setFleetPeriod('MONTH')">Bulan Ini</button>
+              <button type="button" class="filter-tab" id="fleetPeriodALL" onclick="setFleetPeriod('ALL')">Semua</button>
+            </div>
+          </div>
+
+          <div id="cargoFleetAccountsGrid" class="cargo-fleet-accounts"></div>
+
+          <div class="cargo-person-toolbar">
+            <strong style="font-size: 13.5px;">Perhitungan Keuntungan Tiap Orang</strong>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <select id="fleetAccountFilter" onchange="renderCargo()" style="width:auto; margin:0; padding:6px 10px; font-size:12px;">
+                <option value="ALL">Semua Akun WA</option>
+              </select>
+              <input id="fleetPersonSearch" placeholder="Cari nama pekerja..." oninput="renderCargo()" style="width: 190px; margin:0; padding:6px 10px; font-size:12px;" />
+            </div>
+          </div>
+
+          <div id="cargoPersonProfitList" class="scroll-list cargo-person-list"></div>
         </section>
 
         <div class="cargo-grid">
@@ -632,7 +662,7 @@
               </div>
 
               <div class="form-row">
-                <div class="form-field">
+                <div class="form-field" id="cargoPriceField">
                   <label for="cargoPricePerPerson">Tarif per Orang (Rp)</label>
                   <input id="cargoPricePerPerson" type="number" min="0" step="1000" />
                 </div>
@@ -727,7 +757,7 @@
         </div>
 
         <!-- Dedicated AI Models Pool (2x Gemini + 2x Grok) -->
-        <section class="panel" style="margin-top: 16px;">
+        <section class="panel" id="cargoAiPoolSection" style="margin-top: 16px;">
           <div class="panel-head">
             <div>
               <h2>Model AI Khusus Bisnis Cargo (2× Gemini + 2× Grok)</h2>
@@ -780,13 +810,17 @@
         </section>
 
         <!-- Shift History & Billing + Real-time Log -->
-        <div class="cargo-grid" style="margin-top: 16px;">
-          <section class="panel">
+        <div class="cargo-grid" id="cargoBottomGrid" style="margin-top: 16px;">
+          <section class="panel" id="cargoShiftBillingPanel">
             <div class="panel-head">
               <h2>Riwayat Shift &amp; Tagihan <span class="count-chip" id="cargoShiftCount">0</span></h2>
+              <select id="cargoShiftAccountFilter" onchange="renderCargo()" class="hidden" style="width:auto; margin:0; padding:5px 8px; font-size:12px;">
+                <option value="ALL">Semua Akun WA</option>
+              </select>
             </div>
             <form class="mini-grid-form" onsubmit="event.preventDefault(); addManualCargoShift();" style="margin-bottom: 12px;">
               <input id="cargoManualShiftNames" placeholder="Nama (pisah koma, mis: Ajid, Ruslan)" required />
+              <select id="cargoManualShiftInstance" class="hidden"></select>
               <select id="cargoManualShiftChannel">
                 <option value="CARGO">Cargo</option>
                 <option value="EXPRESS">Express</option>

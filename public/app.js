@@ -1047,6 +1047,7 @@ function switchPage(page) {
 // --- PAGE 6: BISNIS CARGO & EXPRESS (JNT FL) ---
 let cargoConfigHydrated = false;
 let cargoRosterFilter = 'ALL';
+let fleetPeriod = 'MONTH';
 
 function setCargoRosterFilter(filter) {
   cargoRosterFilter = filter;
@@ -1055,6 +1056,29 @@ function setCargoRosterFilter(filter) {
     if (btn) btn.classList.toggle('is-active', k === filter);
   });
   renderCargo();
+}
+
+function setFleetPeriod(period) {
+  fleetPeriod = period;
+  ['TODAY', 'WEEK', 'MONTH', 'ALL'].forEach((k) => {
+    const btn = document.getElementById('fleetPeriod' + k);
+    if (btn) btn.classList.toggle('is-active', k === period);
+  });
+  renderCargo();
+}
+
+function syncSelectOptions(selectEl, items, includeAllLabel) {
+  if (!selectEl) return;
+  const prev = selectEl.value;
+  const optsHtml =
+    (includeAllLabel ? `<option value="ALL">${esc(includeAllLabel)}</option>` : '') +
+    items.map((it) => `<option value="${esc(it.value)}">${esc(it.label)}</option>`).join('');
+  if (selectEl.innerHTML !== optsHtml) {
+    selectEl.innerHTML = optsHtml;
+    if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) {
+      selectEl.value = prev;
+    }
+  }
 }
 
 function formatCargoPreview(names, cfg) {
@@ -1073,7 +1097,23 @@ function renderCargo() {
   if (!cargo) return;
   const cfg = cargo.config || {};
   const stats = cargo.stats || {};
+  const fleet = cargo.fleet || null;
+  const isWorker = Boolean(appState?.instance?.cargoOnlyMode);
   const unitPrice = cfg.pricePerPerson ?? 7000;
+
+  // Sembunyikan fitur tagihan/cuan/AI pool di dashboard worker (Adik, Yusril, Tazka)
+  document.getElementById('cargoRevenueStrip')?.classList.toggle('hidden', isWorker);
+  document.getElementById('cargoAiPoolSection')?.classList.toggle('hidden', isWorker);
+  document.getElementById('cargoShiftBillingPanel')?.classList.toggle('hidden', isWorker);
+  document.getElementById('cargoPriceField')?.classList.toggle('hidden', isWorker);
+  document.getElementById('cargoBottomGrid')?.classList.toggle('is-single-col', isWorker);
+
+  const heroSub = document.getElementById('cargoHeroSubtitle');
+  if (heroSub) {
+    heroSub.innerHTML = isWorker
+      ? 'Bot otomatis memantau list kosong dari <strong>admin grup</strong> di <strong>JNT CARGO FL GUDANG LAYANA</strong> &amp; <strong>JNT EXPRESS FL TONDO</strong>, dengan 2 list roster terpisah.'
+      : 'Bot otomatis memantau list kosong dari <strong>admin grup</strong> di <strong>JNT CARGO FL GUDANG LAYANA</strong> &amp; <strong>JNT EXPRESS FL TONDO</strong>, dengan 2 list roster terpisah (tarif default <strong>Rp 7.000/orang</strong>).';
+  }
 
   // Hero Badges
   const enabledBadge = document.getElementById('cargoEnabledBadge');
@@ -1137,27 +1177,153 @@ function renderCargo() {
     groupBadge.textContent = `Aktif Hari Ini: Kelompok ${stats.activeRosterGroup || 'A'}`;
   }
 
-  // KPI Revenue
+  // KPI Revenue (Owner: gabungan semua akun WA bila fleet tersedia)
   const setText = (id, val) => {
     const el = document.getElementById(id);
     if (el) el.textContent = val;
   };
-  setText('cargoTodayIncome', fmtRp(stats.todayIncome));
-  setText('cargoTodayShiftsChip', `C:${stats.todayCargoShifts || 0} E:${stats.todayExpressShifts || 0}`);
-  setText('cargoTodayPotential', `Potensi hari ini: ${fmtRp(stats.potentialDaily)}`);
-  setText('cargoWeekIncome', fmtRp(stats.weekIncome));
-  setText('cargoTotalShiftsChip', `${stats.totalShifts || 0} shift`);
-  setText('cargoMonthIncome', fmtRp(stats.monthIncome));
-  setText('cargoMonthPotential', `Potensi/bln: ${fmtRp(stats.potentialMonthly)}`);
-  setText('cargoPendingIncome', fmtRp(stats.pendingIncome));
-  setText('cargoPaidIncome', `Sudah Lunas: ${fmtRp(stats.paidIncome)}`);
+  if (!isWorker) {
+    const kpi = fleet?.totals || stats;
+    const accLabel = fleet?.totals ? ` (${fleet.totals.accountCount} akun)` : '';
+    setText('cargoTodayIncome', fmtRp(kpi.todayIncome));
+    setText('cargoTodayShiftsChip', `C:${kpi.todayCargoShifts || 0} E:${kpi.todayExpressShifts || 0}`);
+    setText('cargoTodayPotential', `Potensi hari ini: ${fmtRp(kpi.potentialDaily)}${accLabel}`);
+    setText('cargoWeekIncome', fmtRp(kpi.weekIncome));
+    setText('cargoTotalShiftsChip', `${kpi.totalShifts || 0} shift${accLabel}`);
+    setText('cargoWeekSub', fleet?.totals ? `Gabungan ${fleet.totals.accountCount} akun WA (7 hari)` : 'Estimasi 1 minggu terakhir');
+    setText('cargoMonthIncome', fmtRp(kpi.monthIncome));
+    setText('cargoMonthPotential', `Potensi/bln: ${fmtRp(kpi.potentialMonthly)}`);
+    setText('cargoPendingIncome', fmtRp(kpi.pendingIncome));
+    setText('cargoPaidIncome', `Sudah Lunas: ${fmtRp(kpi.paidIncome)}`);
+  }
+
+  // Owner Multi-Account & Per-Person Profit Section
+  const fleetSec = document.getElementById('cargoFleetProfitSection');
+  if (fleetSec) {
+    fleetSec.classList.toggle('hidden', isWorker || !fleet);
+    if (!isWorker && fleet) {
+      const instList = fleet.instances || [];
+      const selectItems = instList.map((i) => ({ value: i.id, label: `${i.name} (:${i.port})` }));
+      syncSelectOptions(document.getElementById('fleetAccountFilter'), selectItems, 'Semua Akun WA');
+      syncSelectOptions(document.getElementById('cargoShiftAccountFilter'), selectItems, 'Semua Akun WA');
+      syncSelectOptions(document.getElementById('cargoManualShiftInstance'), selectItems, null);
+
+      const shiftAccFilterEl = document.getElementById('cargoShiftAccountFilter');
+      const manualInstEl = document.getElementById('cargoManualShiftInstance');
+      shiftAccFilterEl?.classList.remove('hidden');
+      manualInstEl?.classList.remove('hidden');
+
+      const t = fleet.totals || {};
+      setText(
+        'cargoFleetSummaryLine',
+        `Total gabungan ${instList.length} akun WA • Belum lunas: ${fmtRp(t.pendingIncome)} • Sudah lunas: ${fmtRp(t.paidIncome)}`
+      );
+
+      const accGrid = document.getElementById('cargoFleetAccountsGrid');
+      if (accGrid) {
+        accGrid.innerHTML = instList
+          .map((inst) => {
+            const anyOn = inst.cargoEnabled || inst.expressEnabled;
+            return `<div class="cargo-fleet-card ${anyOn ? 'is-active-worker' : ''}">
+              <div class="cargo-fleet-card-head">
+                <strong>${esc(inst.name)} <span class="muted mono" style="font-size:11px;">:${inst.port}</span></strong>
+                <div style="display:flex; gap:4px;">
+                  <span class="badge ${inst.cargoEnabled ? 'badge-LOW' : 'badge-HIGH'}" style="font-size:10px;">C:${inst.cargoEnabled ? 'ON' : 'OFF'}</span>
+                  <span class="badge ${inst.expressEnabled ? 'badge-LOW' : 'badge-HIGH'}" style="font-size:10px;">E:${inst.expressEnabled ? 'ON' : 'OFF'}</span>
+                </div>
+              </div>
+              <div class="cargo-fleet-card-val mono">${fmtRp(inst.todayIncome)} <span class="muted" style="font-size:11px; font-weight:400;">hari ini</span></div>
+              <div class="muted mono" style="font-size:11.5px;">Bulan ini: ${fmtRp(inst.monthIncome)} • ${inst.totalShifts} shift</div>
+              <div class="muted mono" style="font-size:11.5px;">Belum lunas: <strong style="color:#fcd34d;">${fmtRp(inst.pendingIncome)}</strong></div>
+              <div class="muted" style="font-size:11px;">Roster aktif: ${inst.activeCargoNames.length} Cargo, ${inst.activeExpressNames.length} Express</div>
+            </div>`;
+          })
+          .join('');
+      }
+
+      const accFilter = document.getElementById('fleetAccountFilter')?.value || 'ALL';
+      const searchQ = (document.getElementById('fleetPersonSearch')?.value || '').trim().toLowerCase();
+      const filteredPeople = (fleet.perPerson || []).filter((p) => {
+        if (accFilter !== 'ALL' && !p.byAccount?.[accFilter]) {
+          return false;
+        }
+        if (searchQ && !p.name.toLowerCase().includes(searchQ)) return false;
+        return true;
+      });
+      setText('cargoPersonCount', String(filteredPeople.length));
+
+      const personBox = document.getElementById('cargoPersonProfitList');
+      if (personBox) {
+        if (filteredPeople.length === 0) {
+          personBox.innerHTML = '<div class="empty-state">Belum ada data keuntungan pekerja untuk filter ini.</div>';
+        } else {
+          const periodLabel =
+            fleetPeriod === 'TODAY'
+              ? 'Hari Ini'
+              : fleetPeriod === 'WEEK'
+              ? '7 Hari'
+              : fleetPeriod === 'MONTH'
+              ? 'Bulan Ini'
+              : 'Total';
+          personBox.innerHTML = filteredPeople
+            .map((p) => {
+              const pm = accFilter !== 'ALL' ? p.byAccount?.[accFilter] || p : p;
+              const pAmt =
+                fleetPeriod === 'TODAY'
+                  ? pm.todayAmount
+                  : fleetPeriod === 'WEEK'
+                  ? pm.weekAmount
+                  : fleetPeriod === 'MONTH'
+                  ? pm.monthAmount
+                  : pm.allTimeAmount;
+              const pCnt =
+                fleetPeriod === 'TODAY'
+                  ? pm.todayCount
+                  : fleetPeriod === 'WEEK'
+                  ? pm.weekCount
+                  : fleetPeriod === 'MONTH'
+                  ? pm.monthCount
+                  : pm.totalShifts;
+              const accBadges = (p.accounts || [])
+                .map((a) => `<span class="badge badge-MEDIUM" style="font-size:10px;">${esc(a)}</span>`)
+                .join('');
+              return `<div class="cargo-person-row">
+                <div style="min-width:0; flex:1;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <strong>${esc(p.name)}</strong>
+                    ${accBadges}
+                    <span class="badge badge-LOW" style="font-size:10px;">Cargo ${pm.cargoCount}×</span>
+                    <span class="badge badge-HIGH" style="font-size:10px;">Express ${pm.expressCount}×</span>
+                  </div>
+                  <div class="muted mono" style="font-size:11.5px; margin-top:4px;">
+                    Total semua: ${fmtRp(pm.allTimeAmount)} (${pm.totalShifts} shift) • Lunas: <span style="color:#6ee7b7;">${fmtRp(pm.paidAmount)}</span> • Belum: <span style="color:${pm.pendingAmount > 0 ? '#fcd34d' : '#94a3b8'};">${fmtRp(pm.pendingAmount)}</span>
+                  </div>
+                </div>
+                <div class="cargo-person-right">
+                  <div style="text-align:right;">
+                    <div class="mono" style="font-size:15px; font-weight:700; color:#6ee7b7;">${fmtRp(pAmt)}</div>
+                    <div class="muted mono" style="font-size:11px;">${esc(periodLabel)} (${pCnt} shift)</div>
+                  </div>
+                  ${
+                    pm.pendingAmount > 0
+                      ? `<button type="button" class="btn-green btn-sm" data-person="${esc(p.name)}" onclick="payCargoPerson(this.dataset.person, true)">Lunaskan ${fmtRp(pm.pendingAmount)}</button>`
+                      : '<span class="badge badge-LOW">✓ Lunas</span>'
+                  }
+                </div>
+              </div>`;
+            })
+            .join('');
+        }
+      }
+    }
+  }
 
   // 2 Preview Balasan (Cargo & Express)
   const cargoNames = stats.activeMemberNames || [];
   const expNames = stats.expressMemberNames || [];
-  setText('cargoPreviewMeta', `${cargoNames.length} org • ${fmtRp(cargoNames.length * unitPrice)}`);
+  setText('cargoPreviewMeta', isWorker ? `${cargoNames.length} org` : `${cargoNames.length} org • ${fmtRp(cargoNames.length * unitPrice)}`);
   setText('cargoReplyPreview', formatCargoPreview(cargoNames, cfg));
-  setText('expressPreviewMeta', `${expNames.length} org • ${fmtRp(expNames.length * unitPrice)}`);
+  setText('expressPreviewMeta', isWorker ? `${expNames.length} org` : `${expNames.length} org • ${fmtRp(expNames.length * unitPrice)}`);
   setText('expressReplyPreview', formatCargoPreview(expNames, cfg));
 
   // Roster List (with channel filter)
@@ -1262,9 +1428,9 @@ function renderCargo() {
     }
   }
 
-  // AI Accounts Grid (2x Gemini + 2x Grok)
+  // AI Accounts Grid (2x Gemini + 2x Grok) — hanya dirender di dashboard Owner
   const aiGrid = document.getElementById('cargoAiAccountsGrid');
-  if (aiGrid && !aiGrid.contains(document.activeElement)) {
+  if (!isWorker && aiGrid && !aiGrid.contains(document.activeElement)) {
     const accounts = cargo.aiAccounts || [];
     aiGrid.innerHTML = accounts
       .map((acc) => {
@@ -1299,42 +1465,56 @@ function renderCargo() {
       .join('');
   }
 
-  // Shift History & Billing
-  const shifts = cargo.shiftLogs || [];
-  setText('cargoShiftCount', String(shifts.length));
-  const shiftBox = document.getElementById('cargoShiftList');
-  if (shiftBox) {
-    if (shifts.length === 0) {
-      shiftBox.innerHTML = '<div class="empty-state">Belum ada riwayat shift. List otomatis yang terkirim akan tercatat di sini.</div>';
-    } else {
-      shiftBox.innerHTML = shifts
-        .map((s) => {
-          const badgeCls =
-            s.status === 'LUNAS'
-              ? 'badge-LOW'
-              : s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI'
-              ? 'badge-MEDIUM'
-              : 'badge-HIGH';
-          return `<div class="cargo-shift-row">
-            <div style="flex:1; min-width:0;">
-              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                <span class="badge ${badgeCls}">${esc(s.status)}</span>
-                <span class="badge ${s.channel === 'EXPRESS' ? 'badge-HIGH' : 'badge-LOW'}">${esc(s.channel || 'CARGO')}</span>
-                <strong>${esc(s.dateStr)} • Shift ${esc(s.shiftLabel)}</strong>
-                <span class="muted mono" style="font-size:11.5px;">Klp ${esc(s.rosterGroup)}</span>
-                <span class="mono" style="color:#10b981; font-weight:700;">${fmtRp(s.totalAmount)}</span>
+  // Shift History & Billing — hanya dirender di dashboard Owner (gabungan semua akun WA)
+  if (!isWorker) {
+    const rawShifts = fleet?.shifts || cargo.shiftLogs || [];
+    const shiftAccFilter = document.getElementById('cargoShiftAccountFilter')?.value || 'ALL';
+    const shifts = rawShifts.filter((s) => shiftAccFilter === 'ALL' || (s.instanceId || 'utama') === shiftAccFilter);
+    setText('cargoShiftCount', String(shifts.length));
+    const shiftBox = document.getElementById('cargoShiftList');
+    if (shiftBox) {
+      if (shifts.length === 0) {
+        shiftBox.innerHTML = '<div class="empty-state">Belum ada riwayat shift. List otomatis yang terkirim akan tercatat di sini.</div>';
+      } else {
+        shiftBox.innerHTML = shifts
+          .map((s) => {
+            const badgeCls =
+              s.status === 'LUNAS'
+                ? 'badge-LOW'
+                : s.status === 'TERKIRIM' || s.status === 'TERKONFIRMASI'
+                ? 'badge-MEDIUM'
+                : 'badge-HIGH';
+            const instArg = s.instanceId ? `'${esc(s.instanceId)}'` : 'undefined';
+            const instBadge = s.instanceName
+              ? `<span class="badge badge-MEDIUM" style="font-size:10px;">${esc(s.instanceName)}</span>`
+              : '';
+            const partialNote =
+              s.status !== 'LUNAS' && Array.isArray(s.paidNames) && s.paidNames.length > 0
+                ? `<div style="font-size:11px; color:#6ee7b7; margin-top:2px;">Sudah bayar (${fmtRp(s.paidAmount)}): ${esc(s.paidNames.join(', '))} • Sisa: ${fmtRp(s.pendingAmount)}</div>`
+                : '';
+            return `<div class="cargo-shift-row">
+              <div style="flex:1; min-width:0;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  ${instBadge}
+                  <span class="badge ${badgeCls}">${esc(s.status)}</span>
+                  <span class="badge ${s.channel === 'EXPRESS' ? 'badge-HIGH' : 'badge-LOW'}">${esc(s.channel || 'CARGO')}</span>
+                  <strong>${esc(s.dateStr)} • Shift ${esc(s.shiftLabel)}</strong>
+                  <span class="muted mono" style="font-size:11.5px;">Klp ${esc(s.rosterGroup)}</span>
+                  <span class="mono" style="color:#10b981; font-weight:700;">${fmtRp(s.totalAmount)}</span>
+                </div>
+                <div style="font-size:12.5px; margin-top:4px;">${esc((s.names || []).join(', ') || '-')}</div>
+                ${partialNote}
+                <div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.aiProvider || '')} ${s.notes ? '• ' + esc(s.notes) : ''}</div>
               </div>
-              <div style="font-size:12.5px; margin-top:4px;">${esc((s.names || []).join(', ') || '-')}</div>
-              <div class="muted" style="font-size:11px; margin-top:2px;">${esc(s.aiProvider || '')} ${s.notes ? '• ' + esc(s.notes) : ''}</div>
-            </div>
-            <div class="cargo-row-actions">
-              ${s.status !== 'LUNAS' && s.totalAmount > 0 ? `<button type="button" class="btn-green btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'LUNAS')">Lunas</button>` : ''}
-              ${s.status === 'TERKIRIM' ? `<button type="button" class="btn-amber btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'TERKONFIRMASI')">OK</button>` : ''}
-              <button type="button" class="btn-red btn-sm" onclick="deleteCargoShift('${esc(s.id)}')">Hapus</button>
-            </div>
-          </div>`;
-        })
-        .join('');
+              <div class="cargo-row-actions">
+                ${s.status !== 'LUNAS' && s.totalAmount > 0 ? `<button type="button" class="btn-green btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'LUNAS', ${instArg})">Lunas</button>` : ''}
+                ${s.status === 'TERKIRIM' ? `<button type="button" class="btn-amber btn-sm" onclick="setCargoShiftStatus('${esc(s.id)}', 'TERKONFIRMASI', ${instArg})">OK</button>` : ''}
+                <button type="button" class="btn-red btn-sm" onclick="deleteCargoShift('${esc(s.id)}', ${instArg})">Hapus</button>
+              </div>
+            </div>`;
+          })
+          .join('');
+      }
     }
   }
 
@@ -1653,13 +1833,15 @@ async function runCargoSimulator() {
 async function addManualCargoShift() {
   const names = document.getElementById('cargoManualShiftNames').value.trim();
   if (!names) return;
+  const instanceEl = document.getElementById('cargoManualShiftInstance');
+  const instanceId = !instanceEl?.classList.contains('hidden') && instanceEl?.value ? instanceEl.value : undefined;
   const channel = document.getElementById('cargoManualShiftChannel')?.value || 'CARGO';
   const shiftLabel = document.getElementById('cargoManualShiftLabel').value;
   const rosterGroup = document.getElementById('cargoManualShiftGroup').value;
   try {
     const res = await api('/api/cargo/shifts', {
       method: 'POST',
-      body: JSON.stringify({ names, channel, shiftLabel, rosterGroup, status: 'TERKONFIRMASI' }),
+      body: JSON.stringify({ names, channel, shiftLabel, rosterGroup, status: 'TERKONFIRMASI', instanceId }),
     });
     if (appState) appState.cargo = res.cargo;
     document.getElementById('cargoManualShiftNames').value = '';
@@ -1670,11 +1852,11 @@ async function addManualCargoShift() {
   }
 }
 
-async function setCargoShiftStatus(id, status) {
+async function setCargoShiftStatus(id, status, instanceId) {
   try {
     const res = await api(`/api/cargo/shifts/${id}/status`, {
       method: 'POST',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, instanceId }),
     });
     if (appState) appState.cargo = res.cargo;
     renderCargo();
@@ -1684,14 +1866,35 @@ async function setCargoShiftStatus(id, status) {
   }
 }
 
-async function deleteCargoShift(id) {
+async function deleteCargoShift(id, instanceId) {
   try {
-    const res = await api(`/api/cargo/shifts/${id}`, { method: 'DELETE' });
+    const qs = instanceId ? `?instanceId=${encodeURIComponent(instanceId)}` : '';
+    const res = await api(`/api/cargo/shifts/${id}${qs}`, { method: 'DELETE' });
     if (appState) appState.cargo = res.cargo;
     renderCargo();
     showToast('Riwayat shift dihapus.', 'success');
   } catch (err) {
     showToast(err.message || 'Gagal hapus shift', 'error');
+  }
+}
+
+async function payCargoPerson(personName, paid = true) {
+  const accFilter = document.getElementById('fleetAccountFilter')?.value || 'ALL';
+  try {
+    const res = await api('/api/cargo/fleet/pay-person', {
+      method: 'POST',
+      body: JSON.stringify({ personName, paid, instanceId: accFilter }),
+    });
+    if (appState) appState.cargo = res.cargo;
+    renderCargo();
+    showToast(
+      res.updatedShifts > 0
+        ? `Tagihan ${personName} ditandai LUNAS (${res.updatedShifts} shift)!`
+        : `Tidak ada tagihan tertunda untuk ${personName}.`,
+      'success'
+    );
+  } catch (err) {
+    showToast(err.message || 'Gagal melunasi tagihan pekerja', 'error');
   }
 }
 
