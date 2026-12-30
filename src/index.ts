@@ -276,6 +276,8 @@ const latestCargoListByGroup = new Map<string, { text: string; updatedAt: number
 const activeAdminListWindowByGroup = new Map<string, { openedAt: number; shiftLabel: string; adminName: string }>();
 // Kunci in-flight per grup agar 2 pesan yang masuk bersamaan tidak pernah mengirim list dobel!
 const inFlightCargoSendByGroup = new Set<string>();
+// Kunci per msgId sejak awal async pipeline agar event duplikat Baileys tidak pernah lolos bersamaan!
+const processingCargoMsgIds = new Set<string>();
 
 function trackLatestCargoList(groupJid: string, messageText: string) {
   const struct = cargoAiService.parseListStructure(messageText);
@@ -316,8 +318,31 @@ async function handleCargoGroupMessage(data: {
     return;
   }
 
-  // Deduplication: jangan balas dua kali pesan yang sama
+  // Deduplication: jangan balas dua kali pesan yang sama (termasuk saat sedang diproses async!)
   if (cargoStore.hasRepliedMessage(msgId)) return;
+  if (msgId && processingCargoMsgIds.has(msgId)) return;
+  if (msgId) processingCargoMsgIds.add(msgId);
+  try {
+    await handleCargoGroupMessageInner(data);
+  } finally {
+    if (msgId) processingCargoMsgIds.delete(msgId);
+  }
+}
+
+async function handleCargoGroupMessageInner(data: {
+  messageText: string;
+  senderName: string;
+  senderJid: string;
+  combinedJid: string;
+  groupName: string;
+  groupJid?: string;
+  msgId?: string;
+  rawMsg?: any;
+  timestamp: Date;
+}) {
+  const { messageText, senderName, combinedJid, groupName, groupJid, msgId, rawMsg, timestamp } = data;
+  if (!groupJid) return;
+  const cfg = cargoStore.getConfig();
 
   // Cek status kunci grup (announce-only) & apakah pengirim adalah ADMIN
   const inspection = await whatsAppService.inspectCargoGroupMessage({
@@ -434,8 +459,8 @@ async function handleCargoGroupMessage(data: {
       return;
     }
 
-    // Admin membuka list terbuka baru -> simpan jendela aktif
-    if (inspection.isAdmin) {
+    // Admin (atau pengirim sah saat Strict Admin-Only OFF) membuka list terbuka baru -> simpan jendela aktif
+    if (isAdminEffective) {
       activeAdminListWindowByGroup.set(groupJid, {
         openedAt: Date.now(),
         shiftLabel: analysis.shiftLabel,
@@ -453,8 +478,13 @@ async function handleCargoGroupMessage(data: {
 
   const effectiveShiftLabel = isNonAdminListContinuation && activeWin ? activeWin.shiftLabel : analysis.shiftLabel;
 
+  // Re-baca config terbaru setelah await agar perubahan ON/OFF atau shift yang baru saja terkirim langsung berlaku
+  const latestCfgBeforeSend = cargoStore.getConfig();
+  const latestChannelEnabled =
+    channel === 'EXPRESS' ? Boolean(latestCfgBeforeSend.expressEnabled) : Boolean(latestCfgBeforeSend.enabled);
+
   // 3. Terdeteksi LIST KOSONG / TERBUKA (dari ADMIN atau lanjutan anggota saat jendela admin masih terbuka)!
-  if (!channelEnabled) {
+  if (!latestChannelEnabled) {
     if (!isNonAdminListContinuation) {
       cargoStore.addActivity(
         'warn',
@@ -570,15 +600,17 @@ async function handleCargoGroupMessage(data: {
       typingMaxSec: cfg.typingDelayMaxSec,
       respectAnnounceLock: cfg.respectAnnounceLock,
       resolveTextBeforeSend: (currentText) => {
-        // Pastikan bot belum dimatikan & tidak ada anggota lain yg baru saja melengkapi list selama 2-5 dtk mengetik
+        // Pastikan bot belum dimatikan, shift belum terisi/terbatas, & tidak ada pengiriman lain yang baru selesai selama mengetik
         const latestCfg = cargoStore.getConfig();
         const stillOn = channel === 'EXPRESS' ? latestCfg.expressEnabled : latestCfg.enabled;
         if (!stillOn) return null;
+        if (cargoStore.hasRepliedMessage(msgId)) return null;
+        if (!cargoStore.canReplyNow(channel).ok) return null;
         const freshSnap = latestCargoListByGroup.get(groupJid);
         const freshWin = activeAdminListWindowByGroup.get(groupJid);
+        if (!freshWin) return null;
         const latestText =
           freshSnap &&
-          freshWin &&
           freshSnap.updatedAt >= freshWin.openedAt &&
           Date.now() - freshSnap.updatedAt < 15 * 60 * 1000 &&
           freshSnap.filledCount > 0 &&
