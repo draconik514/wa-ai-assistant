@@ -341,7 +341,7 @@ class CargoAiService {
     const isUnmistakableOpenTemplate =
       struct.neededCount !== null &&
       struct.filledLines < struct.neededCount &&
-      /(daftar\s+nama|dibutuhkan\s+\d{1,2}\s*(?:orang|org))/i.test(messageText) &&
+      /(daftar\s+nama|(?:dibutuhkan|butuh)\s+\d{1,2}\s*(?:orang|org)|segera\s+list)/i.test(messageText) &&
       !/\?\s*$/.test(messageText.trim());
 
     if (isUnmistakableOpenTemplate || struct.emptyLines >= 3) {

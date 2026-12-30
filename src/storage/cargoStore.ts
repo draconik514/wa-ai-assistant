@@ -84,6 +84,7 @@ export interface CargoConfig {
   groupKeywords: string[];
   expressGroupKeywords: string[];
   adminNames: string[];
+  seededDefaultAdmins?: string[];
   adminOnlyStrict: boolean;
   respectAnnounceLock: boolean;
   pricePerPerson: number;
@@ -281,6 +282,8 @@ function createDefaultAiAccounts(): CargoAiAccount[] {
   ];
 }
 
+const DEFAULT_MANUAL_ADMINS = ['6281933267774', 'Elsa Isabella Br Ginting'];
+
 function createDefaultData(): CargoData {
   const now = new Date().toISOString();
   return {
@@ -290,7 +293,8 @@ function createDefaultData(): CargoData {
       antiSuspicionEnabled: false,
       groupKeywords: ['JNT CARGO FL GUDANG LAYANA'],
       expressGroupKeywords: ['JNT EXPRESS FL TONDO'],
-      adminNames: [],
+      adminNames: [...DEFAULT_MANUAL_ADMINS],
+      seededDefaultAdmins: [...DEFAULT_MANUAL_ADMINS],
       adminOnlyStrict: true,
       respectAnnounceLock: true,
       pricePerPerson: 7000,
@@ -378,6 +382,9 @@ export class CargoStore {
               ? raw.config.expressGroupKeywords
               : def.config.expressGroupKeywords,
           adminNames: Array.isArray(raw.config?.adminNames) ? raw.config.adminNames : [],
+          seededDefaultAdmins: Array.isArray(raw.config?.seededDefaultAdmins)
+            ? raw.config.seededDefaultAdmins
+            : [],
           knownAdmins: Array.isArray(raw.config?.knownAdmins) ? raw.config.knownAdmins : [],
           expressKnownAdmins: Array.isArray(raw.config?.expressKnownAdmins) ? raw.config.expressKnownAdmins : [],
         },
@@ -407,6 +414,31 @@ export class CargoStore {
         repliedMsgIds: Array.isArray(raw.repliedMsgIds) ? raw.repliedMsgIds : [],
         repliedListHashes: Array.isArray(raw.repliedListHashes) ? raw.repliedListHashes : [],
       };
+
+      // Seed admin whitelist bawaan sekali saja ke config lama tanpa menimpa kalau user hapus manual nanti
+      const seededSet = new Set(
+        (this.data.config.seededDefaultAdmins || []).map((s) => s.trim().toLowerCase())
+      );
+      const existingAdminsLower = new Set(
+        (this.data.config.adminNames || []).map((s) => s.trim().toLowerCase())
+      );
+      let seededDirty = false;
+      for (const defAdmin of DEFAULT_MANUAL_ADMINS) {
+        const key = defAdmin.trim().toLowerCase();
+        if (!seededSet.has(key)) {
+          if (!existingAdminsLower.has(key)) {
+            this.data.config.adminNames.push(defAdmin);
+            existingAdminsLower.add(key);
+          }
+          this.data.config.seededDefaultAdmins = this.data.config.seededDefaultAdmins || [];
+          this.data.config.seededDefaultAdmins.push(defAdmin);
+          seededSet.add(key);
+          seededDirty = true;
+        }
+      }
+      if (seededDirty) {
+        this.save();
+      }
     } catch (err) {
       console.error('[CargoStore] Gagal memuat cargo.json:', err);
     }
@@ -539,11 +571,21 @@ export class CargoStore {
     const manual = this.data.config.adminNames || [];
     if (manual.length === 0) return false;
     const lowName = (senderName || '').toLowerCase();
+    const jidClean = (combinedJid || '').toLowerCase();
+    const jidDigits = jidClean.replace(/[^0-9,]/g, '');
+
     return manual.some((entry) => {
       const clean = entry.trim().toLowerCase();
       if (!clean) return false;
+      if (lowName.includes(clean)) return true;
+
       const digits = entry.replace(/[^0-9]/g, '');
-      return lowName.includes(clean) || (digits.length >= 6 && combinedJid.includes(digits));
+      if (digits.length < 6) return false;
+      const variants = [digits];
+      if (digits.startsWith('0')) variants.push('62' + digits.slice(1));
+      else if (digits.startsWith('62')) variants.push('0' + digits.slice(2));
+
+      return variants.some((v) => jidClean.includes(v) || jidDigits.includes(v));
     });
   }
 

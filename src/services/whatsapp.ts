@@ -1113,7 +1113,36 @@ export class WhatsAppService {
     admins: CargoKnownAdmin[];
   }> {
     const meta = await this.getGroupMetaFresh(params.groupJid);
-    const manualMatch = cargoStore.isManualAdminMatch(params.senderName, params.combinedJid);
+    const senderParts = params.combinedJid
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    // Perluas identitas pengirim dari lidToPnMap & group metadata agar nomor HP tetap cocok walau WA mengirim @lid
+    const expandedJids = new Set<string>(senderParts);
+    const expandedNames = new Set<string>([params.senderName || '']);
+    for (const sp of senderParts) {
+      const mappedPn = this.lidToPnMap.get(sp);
+      if (mappedPn) expandedJids.add(mappedPn);
+      const saved = this.savedContactNames.get(sp);
+      if (saved) expandedNames.add(saved);
+    }
+    if (meta) {
+      for (const p of meta.participants || []) {
+        const pAny = p as any;
+        const candidates = [p.id, pAny.lid, pAny.phoneNumber].filter(Boolean) as string[];
+        if (candidates.some((c) => expandedJids.has(c))) {
+          for (const c of candidates) {
+            expandedJids.add(c);
+            const saved = this.savedContactNames.get(c);
+            if (saved) expandedNames.add(saved);
+          }
+        }
+      }
+    }
+    const expandedCombinedJid = Array.from(expandedJids).join(',');
+    const expandedSenderName = Array.from(expandedNames).filter(Boolean).join(' | ');
+    const manualMatch = cargoStore.isManualAdminMatch(expandedSenderName, expandedCombinedJid);
 
     if (!meta) {
       return {
@@ -1146,16 +1175,11 @@ export class WhatsAppService {
       });
     }
 
-    const senderParts = params.combinedJid
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
     const matchedAdmin = admins.find((a) => {
       const adminIds = [a.jid, a.pn].filter(Boolean) as string[];
       return adminIds.some((aid) => {
         const aidNum = aid.split('@')[0].split(':')[0];
-        return senderParts.some(
+        return Array.from(expandedJids).some(
           (sp) => sp === aid || (aidNum.length >= 6 && sp.includes(aidNum))
         );
       });
